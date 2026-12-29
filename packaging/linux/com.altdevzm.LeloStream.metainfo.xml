@@ -19,6 +19,11 @@
     <name>AltDevZM</name>
   </developer>
   <releases>
+    <release version="1.0.1" date="2026-12-29">
+      <description>
+        <p>CPU &amp; RAM optimizations, fixed Linux/macOS release packaging, fixed stale Church overlay over live video, crisp custom titlebar controls, and upgraded pro studio audio icons.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-29">
       <description>
         <p>Initial v1.0.0 public release for Linux (DEB, RPM, Flatpak, AppImage), Windows, and macOS.</p>

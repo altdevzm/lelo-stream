@@ -617,6 +617,25 @@ fn draw_program_monitor(app: &mut WirecastApp, ui: &mut Ui, width: f32, height: 
                     {
                         app.cmd_take_live_snapshot();
                     }
+                    // If a standalone Church overlay is active on top of Program, show a 1-click Clear pill
+                    if app.church.live_slide.is_some() && !app.church.clear_livestream {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("✕ Clear Church Overlay")
+                                        .size(9.5)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(165, 58, 28))
+                                .min_size(Vec2::new(112.0, 17.0)),
+                            )
+                            .on_hover_text("Remove standalone Church presentation overlay from Program")
+                            .clicked()
+                        {
+                            app.church.clear_live_output();
+                        }
+                    }
 
                     let (dr, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
                     ui.painter_at(dr).circle_filled(dr.center(), 2.5, theme::live_red());

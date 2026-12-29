@@ -35,6 +35,11 @@ fn main() -> eframe::Result<()> {
         .with_title("Untitled 1 - Lelo Stream")
         .with_inner_size([1440.0, 860.0])
         .with_min_inner_size([1200.0, 680.0]);
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Use sleek custom-rendered broadcast titlebar controls (−, □, ×) instead of fuzzy OS CSD buttons
+        viewport = viewport.with_decorations(false);
+    }
     if let Some(icon) = load_app_icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

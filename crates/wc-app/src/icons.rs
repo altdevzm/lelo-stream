@@ -120,42 +120,71 @@ pub fn paint_camera_icon(p: &Painter, center: Pos2, col: Color32) {
     p.circle_filled(Pos2::new(center.x, center.y + 0.5), 1.3, col);
 }
 
-/// Speaker / Master Audio icon (optionally muted)
+/// Pro Studio Monitor Speaker icon (acoustic cabinet, flared driver cone, tweeter ring & sound waves / mute badge)
 pub fn paint_speaker_icon(p: &Painter, center: Pos2, col: Color32, muted: bool) {
-    let s = Stroke::new(1.25_f32, col);
-    // Speaker cone polygon
-    let poly = vec![
-        Pos2::new(center.x - 6.0, center.y - 2.2),
-        Pos2::new(center.x - 3.0, center.y - 2.2),
-        Pos2::new(center.x + 0.5, center.y - 5.2),
-        Pos2::new(center.x + 0.5, center.y + 5.2),
-        Pos2::new(center.x - 3.0, center.y + 2.2),
-        Pos2::new(center.x - 6.0, center.y + 2.2),
+    let cx = center.x - 0.8;
+    let cy = center.y;
+    // Beveled enclosure back block
+    let cab = Rect::from_min_max(Pos2::new(cx - 6.6, cy - 2.6), Pos2::new(cx - 3.0, cy + 2.6));
+    p.rect_filled(cab, 1.1, col);
+    // Flared acoustic driver cone
+    let cone = vec![
+        Pos2::new(cx - 3.2, cy - 2.4),
+        Pos2::new(cx + 0.8, cy - 5.6),
+        Pos2::new(cx + 1.2, cy - 5.6),
+        Pos2::new(cx + 1.2, cy + 5.6),
+        Pos2::new(cx + 0.8, cy + 5.6),
+        Pos2::new(cx - 3.2, cy + 2.4),
     ];
-    p.add(Shape::convex_polygon(poly, col, Stroke::NONE));
+    p.add(Shape::convex_polygon(cone, col, Stroke::NONE));
+    // Crisp dark acoustic bezel line separating cabinet & cone
+    p.line_segment(
+        [Pos2::new(cx - 3.0, cy - 2.2), Pos2::new(cx - 3.0, cy + 2.2)],
+        Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(28, 30, 36, 170)),
+    );
+
     if muted {
+        let ms = Stroke::new(1.65_f32, col);
         p.line_segment(
-            [Pos2::new(center.x + 2.5, center.y - 2.5), Pos2::new(center.x + 6.5, center.y + 2.5)],
-            s,
+            [Pos2::new(cx + 3.0, cy - 2.6), Pos2::new(cx + 7.2, cy + 2.6)],
+            ms,
         );
         p.line_segment(
-            [Pos2::new(center.x + 6.5, center.y - 2.5), Pos2::new(center.x + 2.5, center.y + 2.5)],
-            s,
+            [Pos2::new(cx + 7.2, cy - 2.6), Pos2::new(cx + 3.0, cy + 2.6)],
+            ms,
         );
     } else {
-        paint_arc(p, Pos2::new(center.x + 1.0, center.y), 3.2, -PI * 0.35, PI * 0.35, s);
-        paint_arc(p, Pos2::new(center.x + 1.0, center.y), 5.6, -PI * 0.38, PI * 0.38, s);
+        // 3 balanced broadcast sound-wave arcs
+        paint_arc(p, Pos2::new(cx + 1.0, cy), 3.1, -PI * 0.32, PI * 0.32, Stroke::new(1.3_f32, col));
+        paint_arc(p, Pos2::new(cx + 1.0, cy), 5.3, -PI * 0.37, PI * 0.37, Stroke::new(1.25_f32, col));
+        paint_arc(p, Pos2::new(cx + 1.0, cy), 7.5, -PI * 0.40, PI * 0.40, Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 185)));
     }
 }
 
-/// Headphones monitor icon
+/// Pro Studio Monitoring Headphones icon (padded dual-arc headband, yokes & contoured earcups)
 pub fn paint_headphones_icon(p: &Painter, center: Pos2, col: Color32) {
-    let s = Stroke::new(1.3_f32, col);
-    paint_arc(p, Pos2::new(center.x, center.y + 1.0), 5.5, PI, 2.0 * PI, s);
-    let left_cup = Rect::from_center_size(Pos2::new(center.x - 5.2, center.y + 2.6), Vec2::new(2.6, 5.2));
-    let right_cup = Rect::from_center_size(Pos2::new(center.x + 5.2, center.y + 2.6), Vec2::new(2.6, 5.2));
-    p.rect_filled(left_cup, 1.0, col);
-    p.rect_filled(right_cup, 1.0, col);
+    let cx = center.x;
+    let cy = center.y;
+    // Outer headband + padded top cushion
+    paint_arc(p, Pos2::new(cx, cy + 1.0), 6.2, PI * 1.03, PI * 1.97, Stroke::new(1.65_f32, col));
+    paint_arc(p, Pos2::new(cx, cy + 0.6), 5.2, PI * 1.24, PI * 1.76, Stroke::new(0.95_f32, Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 155)));
+    // Vertical swivel yoke arms
+    let yoke = Stroke::new(1.15_f32, col);
+    p.line_segment([Pos2::new(cx - 6.1, cy + 0.4), Pos2::new(cx - 6.1, cy + 2.4)], yoke);
+    p.line_segment([Pos2::new(cx + 6.1, cy + 0.4), Pos2::new(cx + 6.1, cy + 2.4)], yoke);
+    // Outer contoured earcup shells
+    let l_shell = Rect::from_center_size(Pos2::new(cx - 5.4, cy + 3.2), Vec2::new(3.2, 5.8));
+    let r_shell = Rect::from_center_size(Pos2::new(cx + 5.4, cy + 3.2), Vec2::new(3.2, 5.8));
+    p.rect_filled(l_shell, 1.4, col);
+    p.rect_filled(r_shell, 1.4, col);
+    // Inner acoustic cushion trim lines (studio detail)
+    let trim = Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(28, 30, 36, 175));
+    p.line_segment([Pos2::new(cx - 4.4, cy + 1.2), Pos2::new(cx - 4.4, cy + 5.2)], trim);
+    p.line_segment([Pos2::new(cx + 4.4, cy + 1.2), Pos2::new(cx + 4.4, cy + 5.2)], trim);
+    // Subtle driver badge dots
+    let dim_bg = Color32::from_rgba_unmultiplied(28, 30, 36, 140);
+    p.circle_filled(Pos2::new(cx - 6.0, cy + 3.2), 0.75, dim_bg);
+    p.circle_filled(Pos2::new(cx + 6.0, cy + 3.2), 0.75, dim_bg);
 }
 
 /// Gear / Settings icon
@@ -237,23 +266,20 @@ pub fn paint_tab_sliders(p: &Painter, c: Pos2, col: Color32) {
     }
 }
 
-/// Inspector Tab 3: Audio Properties (Speaker + waves)
+/// Inspector Tab 3: Pro Audio Studio Console (3-channel vertical broadcast faders)
 pub fn paint_tab_audio(p: &Painter, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.3_f32, col);
-    p.add(Shape::line(
-        vec![
-            Pos2::new(c.x - 7.0, c.y - 2.5),
-            Pos2::new(c.x - 3.5, c.y - 2.5),
-            Pos2::new(c.x + 0.5, c.y - 6.0),
-            Pos2::new(c.x + 0.5, c.y + 6.0),
-            Pos2::new(c.x - 3.5, c.y + 2.5),
-            Pos2::new(c.x - 7.0, c.y + 2.5),
-            Pos2::new(c.x - 7.0, c.y - 2.5),
-        ],
-        s,
-    ));
-    paint_arc(p, Pos2::new(c.x + 1.2, c.y), 3.6, -PI * 0.35, PI * 0.35, s);
-    paint_arc(p, Pos2::new(c.x + 1.2, c.y), 6.4, -PI * 0.38, PI * 0.38, s);
+    let track_col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 150);
+    let track = Stroke::new(1.35_f32, track_col);
+    for (dx, ky) in [(-5.8_f32, -2.2_f32), (0.0, 2.4), (5.8, -3.5)] {
+        let x = c.x + dx;
+        // Fader slot rail
+        p.line_segment([Pos2::new(x, c.y - 7.5), Pos2::new(x, c.y + 7.5)], track);
+        // Active lower fill bar
+        p.line_segment([Pos2::new(x, c.y + ky), Pos2::new(x, c.y + 7.5)], Stroke::new(2.0_f32, col));
+        // Machined horizontal fader cap
+        let cap = Rect::from_center_size(Pos2::new(x, c.y + ky), Vec2::new(4.8, 3.0));
+        p.rect_filled(cap, 0.8, col);
+    }
 }
 
 /// Inspector Tab 4: Chroma Key / Video Filters (Person silhouette)

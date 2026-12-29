@@ -6,13 +6,17 @@ use wc_core::{CanvasSize, DisplayMode, ShotBinZoom, TransitionSpeed};
 /// Complete 10-Menu Wirecast 16.5.6 Menubar (matching rsrc/wirecast.xml & patois_common_en.xml)
 pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
     egui::TopBottomPanel::top("wirecast_menubar")
-        .exact_height(24.0)
+        .exact_height(26.0)
         .frame(
             egui::Frame::NONE
                 .fill(theme::menu_bg())
-                .inner_margin(egui::Margin::symmetric(6, 2)),
+                .inner_margin(egui::Margin { left: 6, right: 0, top: 0, bottom: 0 }),
         )
         .show(ctx, |ui| {
+            // Subtle outer resize handles when using custom borderless frame on Linux / Windows
+            #[cfg(not(target_os = "macos"))]
+            draw_window_resize_handles(ctx);
+
             egui::menu::bar(ui, |ui| {
                 // 1. File
                 ui.menu_button("File", |ui| {
@@ -745,17 +749,168 @@ pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
                     }
                 });
 
-                // Right-aligned live status badges (only shown when actively streaming/recording, keeping menubar clean like Wirecast)
+                // Right-aligned crisp custom window controls (−, □, ×) + drag bar + ON AIR / REC badges
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let btn_size = egui::Vec2::new(40.0, 26.0);
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+                        // Close button (×) — crisp anti-aliased diagonal cross with broadcast red hover
+                        let (close_r, close_resp) =
+                            ui.allocate_exact_size(btn_size, egui::Sense::click());
+                        let close_p = ui.painter_at(close_r);
+                        if close_resp.hovered() {
+                            close_p.rect_filled(close_r, 0.0, theme::live_red());
+                        }
+                        let cc = close_r.center();
+                        let arm = 4.6_f32;
+                        let close_col = if close_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(218, 222, 232)
+                        };
+                        let close_st = egui::Stroke::new(1.55_f32, close_col);
+                        close_p.line_segment(
+                            [egui::Pos2::new(cc.x - arm, cc.y - arm), egui::Pos2::new(cc.x + arm, cc.y + arm)],
+                            close_st,
+                        );
+                        close_p.line_segment(
+                            [egui::Pos2::new(cc.x + arm, cc.y - arm), egui::Pos2::new(cc.x - arm, cc.y + arm)],
+                            close_st,
+                        );
+                        if close_resp.on_hover_text("Close Lelo Stream").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+
+                        // Maximize / Restore button (□ / ⧉)
+                        let (max_r, max_resp) =
+                            ui.allocate_exact_size(btn_size, egui::Sense::click());
+                        let max_p = ui.painter_at(max_r);
+                        if max_resp.hovered() {
+                            max_p.rect_filled(max_r, 0.0, Color32::from_rgb(58, 62, 74));
+                        }
+                        let mc = max_r.center();
+                        let mc_col = if max_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(206, 210, 220)
+                        };
+                        let mst = egui::Stroke::new(1.3_f32, mc_col);
+                        if is_max {
+                            let back = egui::Rect::from_center_size(
+                                egui::Pos2::new(mc.x + 1.5, mc.y - 1.5),
+                                egui::Vec2::splat(7.5),
+                            );
+                            let front = egui::Rect::from_center_size(
+                                egui::Pos2::new(mc.x - 1.5, mc.y + 1.5),
+                                egui::Vec2::splat(7.5),
+                            );
+                            max_p.rect_stroke(back, 0.5, mst, egui::StrokeKind::Middle);
+                            max_p.rect_filled(front, 0.0, if max_resp.hovered() { Color32::from_rgb(58, 62, 74) } else { theme::menu_bg() });
+                            max_p.rect_stroke(front, 0.5, mst, egui::StrokeKind::Middle);
+                        } else {
+                            let sq = egui::Rect::from_center_size(mc, egui::Vec2::splat(9.0));
+                            max_p.rect_stroke(sq, 0.5, mst, egui::StrokeKind::Middle);
+                        }
+                        if max_resp
+                            .on_hover_text(if is_max { "Restore" } else { "Maximize" })
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                        }
+
+                        // Minimize button (−)
+                        let (min_r, min_resp) =
+                            ui.allocate_exact_size(btn_size, egui::Sense::click());
+                        let min_p = ui.painter_at(min_r);
+                        if min_resp.hovered() {
+                            min_p.rect_filled(min_r, 0.0, Color32::from_rgb(58, 62, 74));
+                        }
+                        let nc = min_r.center();
+                        let n_col = if min_resp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(206, 210, 220)
+                        };
+                        min_p.line_segment(
+                            [egui::Pos2::new(nc.x - 5.0, nc.y + 0.5), egui::Pos2::new(nc.x + 5.0, nc.y + 0.5)],
+                            egui::Stroke::new(1.4_f32, n_col),
+                        );
+                        if min_resp.on_hover_text("Minimize").clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        ui.add_space(6.0);
+                    }
+
                     if app.output.is_streaming() {
                         badge(ui, "ON AIR", theme::live_red());
                     }
                     if app.output.is_recording() {
                         badge(ui, "REC", Color32::from_rgb(190, 35, 25));
                     }
+
+                    // Remaining empty titlebar space lets user drag to move or double-click to maximize
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let rem = ui.available_width();
+                        if rem > 24.0 {
+                            let (drag_r, drag_resp) = ui.allocate_exact_size(
+                                egui::Vec2::new(rem, 26.0),
+                                egui::Sense::click_and_drag(),
+                            );
+                            let _ = drag_r;
+                            if drag_resp.double_clicked() {
+                                let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                            } else if drag_resp.drag_started() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
+                        }
+                    }
                 });
             });
         });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn draw_window_resize_handles(ctx: &egui::Context) {
+    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if is_max {
+        return;
+    }
+    let rect = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let e = 5.0_f32;
+    let left = pos.x - rect.left() < e;
+    let right = rect.right() - pos.x < e;
+    let top = pos.y - rect.top() < e;
+    let bottom = rect.bottom() - pos.y < e;
+    let dir = match (left, right, top, bottom) {
+        (true, _, true, _) => Some(egui::ResizeDirection::NorthWest),
+        (_, true, true, _) => Some(egui::ResizeDirection::NorthEast),
+        (true, _, _, true) => Some(egui::ResizeDirection::SouthWest),
+        (_, true, _, true) => Some(egui::ResizeDirection::SouthEast),
+        (true, _, _, _) => Some(egui::ResizeDirection::West),
+        (_, true, _, _) => Some(egui::ResizeDirection::East),
+        (_, _, true, _) => Some(egui::ResizeDirection::North),
+        (_, _, _, true) => Some(egui::ResizeDirection::South),
+        _ => None,
+    };
+    if let Some(d) = dir {
+        ctx.set_cursor_icon(match d {
+            egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => egui::CursorIcon::ResizeNwSe,
+            egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => egui::CursorIcon::ResizeNeSw,
+            egui::ResizeDirection::West | egui::ResizeDirection::East => egui::CursorIcon::ResizeHorizontal,
+            egui::ResizeDirection::North | egui::ResizeDirection::South => egui::CursorIcon::ResizeVertical,
+        });
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
 }
 
 fn badge(ui: &mut Ui, text: &str, bg: Color32) {

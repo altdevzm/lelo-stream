@@ -463,6 +463,10 @@ impl ChurchStudioState {
         );
         let shot = wc_core::Shot::new(shot_name, vec![layer]);
         self.pending_layer_shots.push((li, shot));
+        // Clear any stale standalone Church overlay so the Master Layer shot owns Program cleanly
+        self.live_slide = None;
+        self.live_index = None;
+        self.clear_livestream = true;
         self.last_status = format!(
             "Added '{}' to Main Layer {} (double-click it to change verse/song/theme in Left Panel)",
             if slide.reference.is_empty() { &slide.title } else { &slide.reference },
@@ -1674,7 +1678,6 @@ pub fn draw_inline_church_inspector(
                 state.preview_index = state.preview_index.saturating_sub(1);
                 if let Some(sl) = state.active_slides.get(state.preview_index).cloned() {
                     apply_slide_to_widget(cfg, &sl);
-                    state.live_slide = Some(sl);
                 }
             }
         }
@@ -1690,7 +1693,6 @@ pub fn draw_inline_church_inspector(
                 state.preview_index = (state.preview_index + 1).min(state.active_slides.len().saturating_sub(1));
                 if let Some(sl) = state.active_slides.get(state.preview_index).cloned() {
                     apply_slide_to_widget(cfg, &sl);
-                    state.live_slide = Some(sl);
                 }
             }
         }
@@ -1770,7 +1772,6 @@ pub fn draw_inline_church_inspector(
                         state.preview_index = i;
                         if let Some(sl) = state.active_slides.get(i).cloned() {
                             apply_slide_to_widget(cfg, &sl);
-                            state.live_slide = Some(sl);
                         } else {
                             cfg.title = format!("{} {}", v.book, v.chapter);
                             cfg.section_label = format!("v{}", v.verse);
@@ -1805,7 +1806,6 @@ pub fn draw_inline_church_inspector(
                         state.load_song_slides(s);
                         if let Some(sl) = state.active_slides.first().cloned() {
                             apply_slide_to_widget(cfg, &sl);
-                            state.live_slide = Some(sl);
                         }
                     }
                 }
@@ -1817,7 +1817,6 @@ pub fn draw_inline_church_inspector(
                         if ui.selectable_label(state.preview_index == idx, &sl.section_label).clicked() {
                             state.preview_index = idx;
                             apply_slide_to_widget(cfg, sl);
-                            state.live_slide = Some(sl.clone());
                         }
                     }
                 });
@@ -1845,7 +1844,6 @@ pub fn draw_inline_church_inspector(
                     state.load_presentation_deck(deck);
                     if let Some(sl) = state.active_slides.first().cloned() {
                         apply_slide_to_widget(cfg, &sl);
-                        state.live_slide = Some(sl);
                     }
                 }
             }
@@ -1855,7 +1853,6 @@ pub fn draw_inline_church_inspector(
                         if ui.selectable_label(state.preview_index == idx, format!("S{}", idx + 1)).clicked() {
                             state.preview_index = idx;
                             apply_slide_to_widget(cfg, sl);
-                            state.live_slide = Some(sl.clone());
                         }
                     }
                 });

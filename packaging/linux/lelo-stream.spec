@@ -1,5 +1,5 @@
 Name:           lelo-stream
-Version:        %{?_version:%{_version}}%{!?_version:1.0.0}
+Version:        %{?_version:%{_version}}%{!?_version:1.0.1}
 Release:        1%{?dist}
 Summary:        Professional Live Video Production, Audio Mixing, NLE & Church Presentation Studio
 License:        Proprietary
