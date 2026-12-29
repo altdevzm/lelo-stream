@@ -494,11 +494,9 @@ fn shared_encoder_loop(
         cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
     }
 
+    cmd.args(["-fflags", "+genpts"]);
+    push_input_thread_queue_size(&mut cmd);
     cmd.args([
-        "-fflags",
-        "+genpts",
-        "-thread_queue_size",
-        "1024",
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -523,9 +521,8 @@ fn shared_encoder_loop(
     let mut audio_writer_handle: Option<JoinHandle<()>> = None;
 
     if let Some(ref bridge) = audio_bridge {
+        push_input_thread_queue_size(&mut cmd);
         cmd.args([
-            "-thread_queue_size",
-            "1024",
             "-f",
             "s16le",
             "-ar",
@@ -769,6 +766,49 @@ fn shared_encoder_loop(
     }
     if let Some(h) = audio_writer_handle {
         let _ = h.join();
+    }
+}
+
+/// Pass `-thread_queue_size 1024` only when the host FFmpeg build accepts it before `-i pipe:0`.
+/// Certain Windows Chocolatey FFmpeg builds reject `-thread_queue_size` as an output-only option.
+pub(crate) fn push_input_thread_queue_size(cmd: &mut Command) {
+    static SUPPORTS_INPUT_TQS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ok = *SUPPORTS_INPUT_TQS.get_or_init(|| {
+        Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-thread_queue_size",
+                "16",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-s",
+                "16x16",
+                "-r",
+                "15",
+                "-i",
+                "pipe:0",
+                "-frames:v",
+                "0",
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map(|out| {
+                let err = String::from_utf8_lossy(&out.stderr);
+                out.status.success() && !err.contains("thread_queue_size")
+            })
+            .unwrap_or(false)
+    });
+    if ok {
+        cmd.args(["-thread_queue_size", "1024"]);
     }
 }
 

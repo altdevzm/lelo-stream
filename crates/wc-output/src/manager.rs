@@ -582,11 +582,9 @@ fn run_ffmpeg_output_pipeline(
         if is_vaapi {
             cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
         }
+        cmd.args(["-fflags", "+genpts"]);
+        crate::distributor::push_input_thread_queue_size(&mut cmd);
         cmd.args([
-            "-fflags",
-            "+genpts",
-            "-thread_queue_size",
-            "1024",
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -600,9 +598,8 @@ fn run_ffmpeg_output_pipeline(
         ]);
 
         if let Some(ref bridge) = audio_bridge {
+            crate::distributor::push_input_thread_queue_size(&mut cmd);
             cmd.args([
-                "-thread_queue_size",
-                "1024",
                 "-f",
                 "s16le",
                 "-ar",
