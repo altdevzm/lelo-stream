@@ -16,6 +16,39 @@ use wc_core::{DestinationKind, EncoderPreset, FileNamingMode, OutputDestination}
 
 /// Probe host FFmpeg for available software & GPU hardware video encoders
 /// (Linux VAAPI / QSV / NVENC, macOS VideoToolbox, Windows NVENC / QSV / AMF)
+fn probe_hw_encoder_works(enc: &str) -> bool {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if enc.ends_with("_vaapi") {
+        if !Path::new("/dev/dri/renderD128").exists() {
+            return false;
+        }
+        cmd.args([
+            "-vaapi_device",
+            "/dev/dri/renderD128",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=15:d=0.1",
+            "-vf",
+            "format=nv12,hwupload",
+        ]);
+    } else {
+        cmd.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=15:d=0.1",
+            "-pix_fmt",
+            "yuv420p",
+        ]);
+    }
+    cmd.args(["-frames:v", "1", "-c:v", enc, "-f", "null", "-"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
 pub fn detect_available_hw_encoders() -> Vec<String> {
     let mut found = Vec::new();
     let has_dri = Path::new("/dev/dri/renderD128").exists();
@@ -39,11 +72,23 @@ pub fn detect_available_hw_encoders() -> Vec<String> {
                 "prores_ks",
             ] {
                 if txt.contains(&format!(" {enc} ")) {
-                    if (enc.ends_with("_vaapi") || enc.ends_with("_qsv"))
-                        && cfg!(target_os = "linux")
-                        && !has_dri
-                    {
-                        continue;
+                    let is_hw = enc.ends_with("_vaapi")
+                        || enc.ends_with("_qsv")
+                        || enc.ends_with("_nvenc")
+                        || enc.ends_with("_amf")
+                        || enc.ends_with("_videotoolbox");
+                    if is_hw {
+                        if (enc.ends_with("_vaapi") || enc.ends_with("_qsv"))
+                            && cfg!(target_os = "linux")
+                            && !has_dri
+                        {
+                            continue;
+                        }
+                        // Actually test-encode 1 frame so stripped drivers (e.g. Fedora Mesa without H.264 VAAPI)
+                        // are never falsely selected and silently break live streaming!
+                        if !probe_hw_encoder_works(enc) {
+                            continue;
+                        }
                     }
                     found.push(enc.to_string());
                 }
@@ -727,8 +772,10 @@ fn run_ffmpeg_output_pipeline(
             bridge.spawn_feeder("wc-out-aud-feed", audio_rx.clone(), audio_stop.clone(), master_clock)
         });
 
-        // Spawn stderr parser for live bitrate/fps telemetry
+        // Spawn stderr parser for live bitrate/fps telemetry AND capture real connection errors
         let tel_err = telemetry.clone();
+        let last_err: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let last_err_t = last_err.clone();
         let stderr_thread = child.stderr.take().map(|stderr| {
             thread::spawn(move || {
                 let reader = BufReader::new(stderr);
@@ -742,12 +789,21 @@ fn run_ffmpeg_output_pipeline(
                         if let Some(br) = parse_ffmpeg_metric(&line, "bitrate=") {
                             t.bitrate_kbps = br;
                         }
+                    } else if !line.trim().is_empty()
+                        && (line.contains("Error")
+                            || line.contains("Failed")
+                            || line.contains("refused")
+                            || line.contains("reset")
+                            || line.contains("Operation not permitted")
+                            || line.contains("I/O error"))
+                    {
+                        *last_err_t.write() = Some(line.trim().to_string());
                     }
                 }
             })
         });
 
-        telemetry.write().state = OutputStateKind::Live;
+        telemetry.write().state = OutputStateKind::Starting;
 
         // Feed live video frames to ffmpeg stdin with OBS-style CFR frame pacing
         let out_fps = canvas_fps.clamp(1, 60) as u64;
@@ -807,11 +863,22 @@ fn run_ffmpeg_output_pipeline(
             || !dest.auto_reconnect
             || !dest.kind.is_network_stream()
         {
-            telemetry.write().state = OutputStateKind::Stopped;
+            if let Some(err) = last_err.read().clone() {
+                if !stop.load(Ordering::Relaxed) {
+                    telemetry.write().state = OutputStateKind::Error(err);
+                } else {
+                    telemetry.write().state = OutputStateKind::Stopped;
+                }
+            } else {
+                telemetry.write().state = OutputStateKind::Stopped;
+            }
             break;
         }
 
-        telemetry.write().state = OutputStateKind::Reconnecting;
+        telemetry.write().state = match last_err.read().clone() {
+            Some(err) => OutputStateKind::Error(err),
+            None => OutputStateKind::Reconnecting,
+        };
         thread::sleep(Duration::from_secs(3));
     }
 }
@@ -888,8 +955,8 @@ fn resolve_output_target(dest: &OutputDestination) -> Result<String> {
         }
         DestinationKind::VirtualCamera => Ok(dest.vcam_device.clone()),
         _ => {
-            let addr = dest.address.trim_end_matches('/');
-            let key = dest.stream_key.trim_start_matches('/');
+            let addr = dest.address.trim().trim_end_matches('/');
+            let key = dest.stream_key.trim().trim_start_matches('/');
             if key.is_empty() {
                 Ok(addr.to_string())
             } else {

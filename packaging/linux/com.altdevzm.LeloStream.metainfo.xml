@@ -19,6 +19,11 @@
     <name>AltDevZM</name>
   </developer>
   <releases>
+    <release version="1.0.3" date="2026-12-29">
+      <description>
+        <p>Real 1-frame hardware encoder probe with automatic libx264 fallback (fixes silent VAAPI failure on Fedora/Intel), honest Facebook/YouTube RTMPS connection status with captured FFmpeg stderr diagnostics, URL/key trimming, and strict 2-second GOP keyframes.</p>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-29">
       <description>
         <p>OBS-style A/V sync (CFR video pacer &amp; clock-locked audio stream), Windows loopback TCP audio bridge, hardware-aware startup quality recommender, GPU-accelerated video decoding, accurate app CPU readout, and Audio Channel Strip layout fix.</p>

@@ -23,7 +23,7 @@ impl DestinationHealthStatus {
         match self {
             Self::Untested => "Not Tested",
             Self::Testing => "Testing",
-            Self::ConnectedReady => "Connected",
+            Self::ConnectedReady => "Ready",
             Self::UnstableOrWarning => "Warning / Unstable",
             Self::DisconnectedOrFailed => "Disconnected",
         }
@@ -302,9 +302,9 @@ pub fn run_destination_test_sync(
     let summary_line = match overall {
         DestinationHealthStatus::ConnectedReady => {
             if let Some(ms) = latency_ms {
-                format!("Connection test successful ({ms} ms) · Stream ready")
+                format!("Server reachable ({ms} ms) · Press Start to connect & publish")
             } else {
-                "Connection test successful · Stream ready".into()
+                "Pre-check passed · Press Start to connect & publish".into()
             }
         }
         DestinationHealthStatus::UnstableOrWarning => {

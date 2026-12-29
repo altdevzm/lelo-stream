@@ -153,11 +153,12 @@ impl SharedEncoderHub {
                 }
             ),
             _ => {
-                let base = dest.address.trim_end_matches('/');
-                if dest.stream_key.is_empty() {
+                let base = dest.address.trim().trim_end_matches('/');
+                let key = dest.stream_key.trim().trim_start_matches('/');
+                if key.is_empty() {
                     base.to_string()
                 } else {
-                    format!("{base}/{}", dest.stream_key)
+                    format!("{base}/{key}")
                 }
             }
         };
@@ -486,7 +487,9 @@ fn shared_encoder_loop(
 
     let use_vaapi =
         (preset.video_codec == "h264_vaapi" || preset.video_codec == "hevc_vaapi")
-            && Path::new("/dev/dri/renderD128").exists();
+            && crate::manager::detect_available_hw_encoders()
+                .iter()
+                .any(|e| e == &preset.video_codec);
     if use_vaapi {
         cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
     }
@@ -593,6 +596,10 @@ fn shared_encoder_loop(
             };
             cmd.args(["-bufsize", &format!("{buf_k}k")]);
         }
+        if vcodec == "libx264" {
+            // Strict fixed GOP cadence required by Facebook Live & YouTube Live (2s keyframes)
+            cmd.args(["-x264-params", "scenecut=0:repeat-headers=1"]);
+        }
     } else {
         cmd.args(["-b:v", &format!("{}k", preset.video_bitrate_kbps)]);
     }
@@ -616,17 +623,34 @@ fn shared_encoder_loop(
     cmd.args(["-flush_packets", "1", "-f", "mpegts", "pipe:1"]);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => {
+        Err(e) => {
+            eprintln!("[lelo-stream encoder] failed to spawn ffmpeg ({vcodec}): {e}");
             if let Some(bridge) = audio_bridge {
                 bridge.cleanup();
             }
+            subscribers.write().clear();
             return;
         }
     };
+
+    let enc_stderr_handle = child.stderr.take().map(|stderr| {
+        thread::Builder::new()
+            .name("wc-enc-stderr".into())
+            .spawn(move || {
+                use std::io::{BufRead, BufReader};
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        eprintln!("[lelo-stream encoder] {t}");
+                    }
+                }
+            })
+            .ok()
+    });
 
     // Shared monotonic master clock (OBS-style) so Video CFR pacer and Audio pacer start at exact t=0
     let master_clock = Instant::now();
@@ -735,6 +759,11 @@ fn shared_encoder_loop(
     }
 
     let _ = child.wait();
+    if let Some(Some(h)) = enc_stderr_handle {
+        let _ = h.join();
+    }
+    // Always disconnect subscribers when the encoder exits so remuxers never hang on a dead pipe
+    subscribers.write().clear();
     if let Some(h) = reader_handle {
         let _ = h.join();
     }
@@ -944,9 +973,33 @@ fn distribution_worker_loop(
             }
         };
 
-        telemetry.write().state = OutputStateKind::Live;
+        // Capture FFmpeg stderr so Facebook/YouTube rejection errors (bad key, TLS, reset, timeout)
+        // are surfaced honestly instead of silently showing "Connected"!
+        let last_err_line: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        let err_ref = last_err_line.clone();
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            thread::Builder::new()
+                .name("wc-dist-stderr".into())
+                .spawn(move || {
+                    use std::io::{BufRead, BufReader};
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            eprintln!("[lelo-stream output] {trimmed}");
+                            *err_ref.write() = Some(trimmed.to_string());
+                        }
+                    }
+                })
+                .ok()
+        });
+
+        // Stay in Starting ("Connecting") until packets are actively accepted with no immediate error!
+        let attempt_started = Instant::now();
+        telemetry.write().state = OutputStateKind::Starting;
         let mut pipe_err = false;
         let mut disconnected_cleanly = false;
+        let mut attempt_chunks = 0u64;
 
         if let Some(mut stdin) = child.stdin.take() {
             loop {
@@ -958,13 +1011,20 @@ fn distribution_worker_loop(
                         }
                         total_bytes_sent += chunk.bytes.len() as u64;
                         total_chunks_sent += 1;
+                        attempt_chunks += 1;
                         let secs = started_at.elapsed().as_secs_f64().max(0.1);
                         let mut t = telemetry.write();
                         t.elapsed_secs = secs;
                         t.frames_encoded = total_chunks_sent;
                         t.bitrate_kbps = ((total_bytes_sent as f64 * 8.0 / 1000.0) / secs) as f32;
                         t.dropped_frames = dropped_packets.load(Ordering::Relaxed);
-                        t.state = OutputStateKind::Live;
+                        // Confirm Live ONLY after sustained handshake + real data flow (or immediately for local disk)
+                        if (kind == DestinationKind::RecordToDisk
+                            || (attempt_chunks >= 4 && attempt_started.elapsed() >= Duration::from_millis(1200)))
+                            && last_err_line.read().is_none()
+                        {
+                            t.state = OutputStateKind::Live;
+                        }
                     }
                     Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                         if stop.load(Ordering::Relaxed) && rx.is_empty() {
@@ -982,12 +1042,17 @@ fn distribution_worker_loop(
         }
 
         let status = child.wait();
+        if let Some(Some(h)) = stderr_handle {
+            let _ = h.join();
+        }
+        let err_detail = last_err_line.read().clone();
         let failed = pipe_err || !status.map(|s| s.success()).unwrap_or(false);
 
         if disconnected_cleanly || stop.load(Ordering::Relaxed) || kind == DestinationKind::RecordToDisk {
             if failed && kind != DestinationKind::RecordToDisk {
-                telemetry.write().state =
-                    OutputStateKind::Error(format!("Destination disconnected ({output_target})"));
+                telemetry.write().state = OutputStateKind::Error(
+                    err_detail.unwrap_or_else(|| "Destination disconnected".into()),
+                );
             } else {
                 telemetry.write().state = OutputStateKind::Stopped;
             }
@@ -995,8 +1060,9 @@ fn distribution_worker_loop(
         }
 
         if failed {
+            let reason = err_detail.unwrap_or_else(|| "Server closed connection (check stream key)".into());
             if auto_reconnect {
-                telemetry.write().state = OutputStateKind::Reconnecting;
+                telemetry.write().state = OutputStateKind::Error(reason);
                 // Drain stale buffered packets while waiting so reconnect resumes fresh
                 while rx.try_recv().is_ok() {
                     dropped_packets.fetch_add(1, Ordering::Relaxed);
@@ -1007,10 +1073,12 @@ fn distribution_worker_loop(
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
+                if !stop.load(Ordering::Relaxed) {
+                    telemetry.write().state = OutputStateKind::Reconnecting;
+                }
                 backoff_secs = (backoff_secs * 2).min(8);
             } else {
-                telemetry.write().state =
-                    OutputStateKind::Error(format!("Connection lost to {output_target}"));
+                telemetry.write().state = OutputStateKind::Error(reason);
                 break;
             }
         }
@@ -1050,17 +1118,25 @@ fn spawn_remuxer_process(
             cmd.args(["-f", "mpegts", output_target]);
         }
         _ => {
-            // RTMP / RTMPS (YouTube, Facebook, Twitch, Custom RTMP)
+            // RTMP / RTMPS (YouTube, Facebook Live, Twitch, Custom RTMP)
             if audio_enabled {
                 cmd.args(["-bsf:a", "aac_adtstoasc"]);
             }
-            cmd.args(["-f", "flv", output_target]);
+            cmd.args([
+                "-flvflags",
+                "no_duration_filesize",
+                "-rw_timeout",
+                "10000000",
+                "-f",
+                "flv",
+                output_target,
+            ]);
         }
     }
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     cmd.spawn()
 }
 

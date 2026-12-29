@@ -229,9 +229,9 @@ fn draw_destination_health_strip(app: &mut WirecastApp, ui: &mut Ui) {
                                 } else if let Some(rep) = report {
                                     match rep.overall {
                                         DestinationHealthStatus::ConnectedReady => (
-                                            theme::live_green(),
-                                            "Connected",
-                                            rep.summary_line.clone(),
+                                            Color32::from_rgb(76, 196, 130),
+                                            "Ready",
+                                            format!("Pre-check OK (not live yet) · {}", rep.summary_line),
                                             false,
                                         ),
                                         DestinationHealthStatus::Testing => (

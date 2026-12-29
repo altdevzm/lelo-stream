@@ -1,6 +1,6 @@
 #define MyAppName "Lelo Stream"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.2"
+  #define MyAppVersion "1.0.3"
 #endif
 #define MyAppPublisher "AltDevZM"
 #define MyAppURL "https://github.com/altdevzm/lelo-stream"
