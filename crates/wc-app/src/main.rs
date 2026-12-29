@@ -55,7 +55,16 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(|cc| {
             theme::apply_wirecast_theme(&cc.egui_ctx);
-            Ok(Box::new(WirecastApp::new(cc)))
+            let mut app = WirecastApp::new(cc);
+            // Allow double-clicking or passing a `.lelo` / `.wcst` project file on the CLI
+            if let Some(arg) = std::env::args().nth(1) {
+                let p = std::path::Path::new(&arg);
+                if p.exists() && p.is_file() {
+                    app.cmd_load_document_path(&arg);
+                    app.active_dialog = None;
+                }
+            }
+            Ok(Box::new(app))
         }),
     )
 }

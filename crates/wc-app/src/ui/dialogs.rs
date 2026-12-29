@@ -100,11 +100,15 @@ pub fn draw_all_dialogs_and_windows(app: &mut WirecastApp, ctx: &egui::Context) 
         draw_detached_layer_window(app, ctx, layer_idx);
     }
 
+    if app.show_close_confirm {
+        draw_close_confirm_dialog(app, ctx);
+    }
+
     let Some(dialog) = app.active_dialog else {
         return;
     };
     match dialog {
-        DialogKind::Welcome => draw_welcome_dialog(app, ctx),
+        DialogKind::Welcome => crate::ui::onboarding::draw_onboarding_dialog(app, ctx),
         DialogKind::AddSource => draw_add_source_dialog(app, ctx),
         DialogKind::OutputSettings => draw_output_settings_dialog(app, ctx),
         DialogKind::EncoderPresets => draw_encoder_presets_dialog(app, ctx),
@@ -2958,7 +2962,124 @@ fn draw_about_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
     }
 }
 
-/// Welcome to Wirecast (`vaLandingPageGlass` / `rsrc/landing_page.xml`)
+/// Save-before-close confirmation modal (prevents losing unsaved `.lelo` work or cutting a live stream accidentally)
+fn draw_close_confirm_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("lelo_close_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.left_top())
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter_at(r).rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(8, 10, 14, 180));
+        });
+
+    let is_live = app.output.is_streaming() || app.output.is_recording();
+    let is_dirty = app.has_unsaved_changes();
+
+    egui::Window::new("Save Changes Before Closing?")
+        .id(egui::Id::new("lelo_close_confirm_modal"))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(450.0, 180.0))
+        .order(egui::Order::Foreground)
+        .frame(
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(34, 37, 46))
+                .stroke(egui::Stroke::new(1.2_f32, theme::gold()))
+                .corner_radius(egui::CornerRadius::same(7))
+                .inner_margin(egui::Margin::same(18)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(logo_tex) = &app.brand_logo_texture {
+                    ui.image((logo_tex.id(), Vec2::splat(34.0)));
+                    ui.add_space(6.0);
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(if is_live {
+                            "Active Broadcast / Recording in Progress"
+                        } else {
+                            "Unsaved Changes in Project"
+                        })
+                        .font(theme::bold_font(14.5))
+                        .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        RichText::new(format!("Project: {}", app.doc.name))
+                            .size(11.0)
+                            .color(theme::gold()),
+                    );
+                });
+            });
+            ui.add_space(10.0);
+            if is_live {
+                ui.label(
+                    RichText::new("You are currently streaming or recording. Closing now will end all active outputs.")
+                        .size(11.0)
+                        .color(theme::live_red()),
+                );
+                ui.add_space(4.0);
+            }
+            if is_dirty {
+                ui.label(
+                    RichText::new("Save your layout, layers, transitions, audio settings & church slides as a .lelo project file so you can reopen them later.")
+                        .size(11.0)
+                        .color(Color32::from_rgb(206, 210, 222)),
+                );
+            }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add(egui::Button::new("Cancel").min_size(Vec2::new(82.0, 28.0)))
+                    .clicked()
+                {
+                    app.show_close_confirm = false;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_dirty
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Save & Exit")
+                                        .strong()
+                                        .color(Color32::from_rgb(18, 20, 26)),
+                                )
+                                .fill(theme::gold())
+                                .min_size(Vec2::new(112.0, 28.0)),
+                            )
+                            .clicked()
+                    {
+                        if app.cmd_save_document() {
+                            app.show_close_confirm = false;
+                            app.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(if is_live { "Stop & Exit" } else { "Don't Save" })
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(Color32::from_rgb(156, 46, 38))
+                            .min_size(Vec2::new(98.0, 28.0)),
+                        )
+                        .clicked()
+                    {
+                        app.show_close_confirm = false;
+                        app.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+            });
+        });
+}
+
+/// Welcome to Lelo Stream (legacy fallback replaced by `ui::onboarding::draw_onboarding_dialog`)
+#[allow(dead_code)]
 fn draw_welcome_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
     let mut open = true;
     let hw = app.system_monitor.hardware.clone();

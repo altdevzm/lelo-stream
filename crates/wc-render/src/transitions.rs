@@ -31,8 +31,30 @@ pub fn blend_transition(
     // Smoothstep easing for cinematic broadcast feel
     let s = t * t * (3.0 - 2.0 * t);
 
+    // Fast-path fixed-point integer crossfade for the default Smooth / Dissolve transitions
+    if matches!(kind, TransitionKind::Smooth | TransitionKind::Dissolve) {
+        let w_b = (s * 256.0).round().clamp(0.0, 256.0) as u32;
+        let w_a = 256 - w_b;
+        out.par_chunks_exact_mut(row_bytes)
+            .enumerate()
+            .with_min_len(48)
+            .for_each(|(y, out_row)| {
+                let off = y * row_bytes;
+                let ra = &frame_a[off..off + row_bytes];
+                let rb = &frame_b[off..off + row_bytes];
+                for i in (0..row_bytes).step_by(4) {
+                    out_row[i] = ((ra[i] as u32 * w_a + rb[i] as u32 * w_b) >> 8) as u8;
+                    out_row[i + 1] = ((ra[i + 1] as u32 * w_a + rb[i + 1] as u32 * w_b) >> 8) as u8;
+                    out_row[i + 2] = ((ra[i + 2] as u32 * w_a + rb[i + 2] as u32 * w_b) >> 8) as u8;
+                    out_row[i + 3] = 255;
+                }
+            });
+        return;
+    }
+
     out.par_chunks_exact_mut(row_bytes)
         .enumerate()
+        .with_min_len(48)
         .for_each(|(y, out_row)| {
             let vf = y as f32 / h.max(1) as f32;
             for x in 0..w {

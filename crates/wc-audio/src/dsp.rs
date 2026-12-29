@@ -730,15 +730,19 @@ impl DspChain {
             let a = dt / (rc + dt);
             let thresh = db_to_linear(props.deesser_threshold_db);
             let min_g = db_to_linear(-props.deesser_reduction_db.abs());
+            let mut deess_gain = 1.0_f32;
             for s in samples.iter_mut() {
                 self.strip_deess_lp_l += a * (s.l - self.strip_deess_lp_l);
                 self.strip_deess_lp_r += a * (s.r - self.strip_deess_lp_r);
                 let hp_l = s.l - self.strip_deess_lp_l;
                 let hp_r = s.r - self.strip_deess_lp_r;
                 let sib = hp_l.abs().max(hp_r.abs());
-                let g = if sib > thresh { min_g } else { 1.0 };
-                s.l = self.strip_deess_lp_l + hp_l * g;
-                s.r = self.strip_deess_lp_r + hp_r * g;
+                let target_g = if sib > thresh { min_g } else { 1.0 };
+                // Smooth envelope prevents harsh step clicks / sibilance distortion
+                let smooth = if target_g < deess_gain { 0.08 } else { 0.005 };
+                deess_gain += (target_g - deess_gain) * smooth;
+                s.l = self.strip_deess_lp_l + hp_l * deess_gain;
+                s.r = self.strip_deess_lp_r + hp_r * deess_gain;
             }
         }
 

@@ -205,16 +205,25 @@ impl CompositorEngine {
                 from_phase,
                 &mut self.scratch_from,
             );
-            composite_bus(
-                self.width,
-                self.height,
-                doc,
-                &tr.to_live_shots,
-                media,
-                time_secs,
-                to_phase,
-                &mut self.scratch_to,
-            );
+            // Reuse Preview render when incoming transition target is identical & Static
+            // (eliminates redundant full-frame compositing right when hitting GO!)
+            let to_buf: &[u8] = if matches!(to_phase, MotionPhase::Static)
+                && tr.to_live_shots == preview_ids
+            {
+                &self.preview_rgba
+            } else {
+                composite_bus(
+                    self.width,
+                    self.height,
+                    doc,
+                    &tr.to_live_shots,
+                    media,
+                    time_secs,
+                    to_phase,
+                    &mut self.scratch_to,
+                );
+                &self.scratch_to
+            };
             let (cut_pt, stinger_path) = match tr.kind {
                 TransitionKind::Stinger(sid) => doc
                     .stingers
@@ -251,7 +260,7 @@ impl CompositorEngine {
                 self.width,
                 self.height,
                 &self.scratch_from,
-                &self.scratch_to,
+                to_buf,
                 stinger_frame,
                 cut_pt,
                 &mut self.program_rgba,
@@ -273,11 +282,7 @@ impl CompositorEngine {
 
         if finished {
             self.transition = None;
-            // Release ~4 MB temporary transition scratch buffers when idle
-            self.scratch_from.clear();
-            self.scratch_from.shrink_to_fit();
-            self.scratch_to.clear();
-            self.scratch_to.shrink_to_fit();
+            // Keep scratch buffers warm to avoid 3+ MB reallocation hitches on future Preview -> Live GO cuts
         }
 
         // Apply live non-destructive Colour Grading (Primary, 4 Wheels, Curves, LUTs, Secondary HSL/Power Window, Split-Screen Wipe)
@@ -697,6 +702,58 @@ fn composite_shot_layer(
         || vp.border.feather > 0.005;
     let border_u = (vp.border.width / layer_w.max(1.0)).clamp(0.0, 0.25);
     let border_v = (vp.border.width / layer_h.max(1.0)).clamp(0.0, 0.25);
+
+    // Ultra-fast blit path for the common case: full-frame, unrotated, uncropped, opaque,
+    // no color correction, no filters, no border/matte -> skips 400k+ trig/float ops per frame!
+    let is_identity_full = src_w == dst_w
+        && src_h == dst_h
+        && (vp.opacity * motion_alpha) >= 0.996
+        && vp.pos_x.abs() < 0.001
+        && vp.pos_y.abs() < 0.001
+        && motion_dx.abs() < 0.001
+        && motion_dy.abs() < 0.001
+        && (vp.scale_x * vp.uniform_scale * motion_scale * persp_x - 1.0).abs() < 0.002
+        && (vp.scale_y * vp.uniform_scale * motion_scale * persp_y - 1.0).abs() < 0.002
+        && rot_rad.abs() < 0.001
+        && crop_l < 0.001
+        && crop_r < 0.001
+        && crop_t < 0.001
+        && crop_b < 0.001
+        && vp.border.width <= 0.5
+        && !has_cc
+        && !has_filters
+        && !has_matte
+        && src_rgba.len() == dst.len();
+    if is_identity_full {
+        // Check if source is fully opaque (sample 4 corners + center) or alpha-blend fast
+        let n = dst.len();
+        let all_opaque = src_rgba[3] == 255
+            && src_rgba[n - 1] == 255
+            && src_rgba[(n / 2) | 3] == 255
+            && src_rgba[((dst_w as usize - 1) * 4) + 3] == 255;
+        if all_opaque {
+            dst.copy_from_slice(src_rgba);
+        } else {
+            for (d, s) in dst.chunks_exact_mut(4).zip(src_rgba.chunks_exact(4)) {
+                let sa = s[3] as u32;
+                if sa == 0 {
+                    continue;
+                } else if sa == 255 {
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = 255;
+                } else {
+                    let inv = 255 - sa;
+                    d[0] = ((s[0] as u32 * sa + d[0] as u32 * inv) / 255) as u8;
+                    d[1] = ((s[1] as u32 * sa + d[1] as u32 * inv) / 255) as u8;
+                    d[2] = ((s[2] as u32 * sa + d[2] as u32 * inv) / 255) as u8;
+                    d[3] = 255;
+                }
+            }
+        }
+        return;
+    }
 
     let dw = dst_w as usize;
     let row_bytes = dw * 4;

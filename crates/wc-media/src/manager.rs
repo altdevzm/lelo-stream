@@ -336,8 +336,8 @@ impl MediaEngine {
                     let mut cmd = Command::new("ffmpeg");
                     cmd.args(["-hide_banner", "-loglevel", "error"]);
                     if is_media_file {
-                        // Use OS GPU hardware decoding (VAAPI/VideoToolbox/D3D11VA/NVDEC) with automatic software fallback
-                        cmd.args(["-hwaccel", "auto", "-threads", "2"]);
+                        // Use clean 2-thread decoding without slow `-hwaccel auto` CUDA probing on every open/seek
+                        cmd.args(["-threads", "2"]);
                     }
                     if is_media_file && start_at > 0.05 {
                         cmd.args(["-ss", &format!("{start_at:.3}")]);
@@ -382,7 +382,9 @@ impl MediaEngine {
                         }
                     };
 
+                    // Double-buffer swap avoids allocating & copying ~1.6 MB per video frame
                     let mut buf = vec![0u8; frame_bytes];
+                    let mut spare_buf = vec![0u8; frame_bytes];
                     let mut current_pts = start_at;
                     let mut fps_timer = Instant::now();
                     let mut fps_frames = 0u32;
@@ -414,14 +416,20 @@ impl MediaEngine {
                         pb_t.position_ms
                             .store((current_pts * 1000.0) as u64, Ordering::Relaxed);
 
-                        *frame_t.write() = Some(VideoFrame {
+                        let ready_buf = std::mem::replace(&mut buf, spare_buf);
+                        let prev_frame = frame_t.write().replace(VideoFrame {
                             width: out_w,
                             height: out_h,
-                            rgba: Arc::new(buf.clone()),
+                            rgba: Arc::new(ready_buf),
                             pts_secs: current_pts,
                             captured_at: Instant::now(),
                             sequence: seq,
                         });
+                        // Recycle previous frame allocation when no reader holds a clone
+                        spare_buf = prev_frame
+                            .and_then(|f| Arc::try_unwrap(f.rgba).ok())
+                            .filter(|v| v.len() == frame_bytes)
+                            .unwrap_or_else(|| vec![0u8; frame_bytes]);
                         *status_t.write() = SourceStatus::Live {
                             fps: measured_fps,
                             width: out_w,

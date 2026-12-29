@@ -86,7 +86,7 @@ pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
                         }
                     }
                     if ui.button("Close Window                    Ctrl+W").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        app.request_close_app(ctx);
                         ui.close_menu();
                     }
                     ui.separator();
@@ -105,7 +105,7 @@ pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
                     }
                     ui.separator();
                     if ui.button("Exit                            Ctrl+Q").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        app.request_close_app(ctx);
                     }
                 });
 
@@ -723,6 +723,11 @@ pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
 
                 // 10. Help (exact items from wirecast.xml & Screenshot 7)
                 ui.menu_button("Help", |ui| {
+                    if ui.button("Onboarding Tour & Hardware Guide...").clicked() {
+                        app.onboarding.step = 0;
+                        app.open_dialog(DialogKind::Welcome);
+                        ui.close_menu();
+                    }
                     if ui.button("Create Document for Tutorial").clicked() {
                         app.cmd_load_tutorial_document();
                         ui.close_menu();
@@ -781,7 +786,7 @@ pub fn draw_menubar(app: &mut WirecastApp, ctx: &egui::Context) {
                             close_st,
                         );
                         if close_resp.on_hover_text("Close Lelo Stream").clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            app.request_close_app(ctx);
                         }
 
                         // Maximize / Restore button (□ / ⧉)

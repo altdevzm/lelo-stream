@@ -219,6 +219,7 @@ fn mixer_loop(
 ) {
     let mut workers: HashMap<Uuid, CaptureWorker> = HashMap::new();
     let mut last_resync_at: HashMap<Uuid, Instant> = HashMap::new();
+    let mut prev_target_ms: HashMap<Uuid, u64> = HashMap::new();
     let mut dsp_chains: HashMap<Uuid, DspChain> = HashMap::new();
     let mut master_dsp = DspChain::new();
     let mut ebu_meter = EbuR128Meter::new();
@@ -228,6 +229,9 @@ fn mixer_loop(
     let mut last_sink_attempt = Instant::now() - Duration::from_secs(5);
     let mut feedback_frames = 0u32;
     let mut duck_gain_env: f32 = 1.0;
+    let mut next_tick = Instant::now();
+    let mut prev_tail_sample: HashMap<Uuid, StereoSample> = HashMap::new();
+    let mut worker_primed: HashMap<Uuid, bool> = HashMap::new();
 
     while !stop.load(Ordering::Relaxed) {
         let tick_start = Instant::now();
@@ -246,6 +250,9 @@ fn mixer_loop(
             if !active_ids.contains(id) {
                 w.stop.store(true, Ordering::Relaxed);
                 last_resync_at.remove(id);
+                prev_target_ms.remove(id);
+                prev_tail_sample.remove(id);
+                worker_primed.remove(id);
                 false
             } else {
                 true
@@ -261,6 +268,8 @@ fn mixer_loop(
                 if let Some(old) = workers.remove(&req.layer_id) {
                     old.stop.store(true, Ordering::Relaxed);
                 }
+                worker_primed.remove(&req.layer_id);
+                prev_tail_sample.remove(&req.layer_id);
                 workers.insert(req.layer_id, spawn_audio_worker(req.source.clone()));
             } else if let Some(w) = workers.get(&req.layer_id) {
                 // Keep media file playback state (Play/Pause, Speed, Seek) tightly synchronized with wc-media
@@ -280,13 +289,20 @@ fn mixer_loop(
 
                     let target_ms = (position_secs.max(0.0) * 1000.0) as u64;
                     let decoded_ms = w.decoded_pos_ms.load(Ordering::Relaxed);
-                    // Tight OBS-grade lip-sync resync: resync if video & audio drift > 250ms
-                    // (with 1.5s cooldown so startup buffering never thrash-seeks!)
+                    let prev_t = prev_target_ms.insert(req.layer_id, target_ms);
+                    // Detect an explicit user seek/scrub (position jumped > 600ms between ticks)
+                    let user_scrubbed = prev_t
+                        .map(|p| target_ms.abs_diff(p) > 600)
+                        .unwrap_or(false);
+                    // Avoid thrash-restarting FFmpeg audio mid-playback on minor decode/transition jitter:
+                    // - User scrub: seek immediately
+                    // - Passive drift: only resync if drift > 1200ms with a 3s cooldown
                     let cooldown_ok = last_resync_at
                         .get(&req.layer_id)
-                        .map(|t| t.elapsed() >= Duration::from_millis(1500))
+                        .map(|t| t.elapsed() >= Duration::from_secs(3))
                         .unwrap_or(true);
-                    if target_ms.abs_diff(decoded_ms) > 250 && *playing && cooldown_ok {
+                    let drift_ms = target_ms.abs_diff(decoded_ms);
+                    if *playing && (user_scrubbed || (drift_ms > 1200 && cooldown_ok)) {
                         *w.seek_request_ms.write() = Some(target_ms);
                         last_resync_at.insert(req.layer_id, Instant::now());
                     }
@@ -359,12 +375,49 @@ fn mixer_loop(
             if !media_paused {
                 if let Some(w) = workers.get(&req.layer_id) {
                     let mut q = w.queue.write();
-                    for slot in &mut block {
-                        if let Some(s) = q.pop_front() {
-                            *slot = s;
-                        } else {
-                            break;
+                    // Wait for a 60ms jitter pre-buffer before pulling the very first samples
+                    // (prevents immediate crackling/underruns on Bluetooth & startup!)
+                    let is_primed = worker_primed.get(&req.layer_id).copied().unwrap_or(false);
+                    if !is_primed && q.len() >= BLOCK_FRAMES * 3 {
+                        worker_primed.insert(req.layer_id, true);
+                    }
+                    if worker_primed.get(&req.layer_id).copied().unwrap_or(false) {
+                        let mut last = prev_tail_sample
+                            .get(&req.layer_id)
+                            .copied()
+                            .unwrap_or_default();
+                        let mut filled = 0usize;
+                        for slot in &mut block {
+                            if let Some(s) = q.pop_front() {
+                                let clean = StereoSample {
+                                    l: if s.l.is_finite() { s.l } else { 0.0 },
+                                    r: if s.r.is_finite() { s.r } else { 0.0 },
+                                };
+                                *slot = clean;
+                                last = clean;
+                                filled += 1;
+                            } else {
+                                break;
+                            }
                         }
+                        // If worker ran short mid-block, smoothly taper to zero instead of hard-stepping
+                        // (hard steps create high-frequency 'sss' static / clicks!)
+                        if filled < BLOCK_FRAMES {
+                            let rem = (BLOCK_FRAMES - filled).min(64);
+                            for k in 0..rem {
+                                let fade = 1.0 - (k + 1) as f32 / (rem as f32 + 1.0);
+                                block[filled + k] = StereoSample {
+                                    l: last.l * fade,
+                                    r: last.r * fade,
+                                };
+                            }
+                            last = StereoSample::default();
+                            // If completely drained, re-prime 60ms so Bluetooth doesn't stutter repeatedly
+                            if filled == 0 {
+                                worker_primed.insert(req.layer_id, false);
+                            }
+                        }
+                        prev_tail_sample.insert(req.layer_id, last);
                     }
                 }
             }
@@ -560,11 +613,13 @@ fn mixer_loop(
             p_peak_l = p_peak_l.max(pl.abs());
             p_peak_r = p_peak_r.max(pr.abs());
 
-            pcm_s16.push((ml * 32767.0) as i16);
-            pcm_s16.push((mr * 32767.0) as i16);
+            pcm_s16.push((ml * 32767.0).round() as i16);
+            pcm_s16.push((mr * 32767.0).round() as i16);
 
-            let ol = (monitor_mix[i].l.clamp(-1.0, 1.0) * 32767.0) as i16;
-            let or = (monitor_mix[i].r.clamp(-1.0, 1.0) * 32767.0) as i16;
+            let mon_l = if monitor_mix[i].l.is_finite() { monitor_mix[i].l.clamp(-1.0, 1.0) } else { 0.0 };
+            let mon_r = if monitor_mix[i].r.is_finite() { monitor_mix[i].r.clamp(-1.0, 1.0) } else { 0.0 };
+            let ol = (mon_l * 32767.0).round() as i16;
+            let or = (mon_r * 32767.0).round() as i16;
             mon_bytes.extend_from_slice(&ol.to_le_bytes());
             mon_bytes.extend_from_slice(&or.to_le_bytes());
         }
@@ -668,10 +723,14 @@ fn mixer_loop(
             let _ = old.wait();
         }
 
-        let spent = tick_start.elapsed();
-        let target = Duration::from_millis(20);
-        if spent < target {
-            thread::sleep(target - spent);
+        // Clock-locked 20ms pacing (50.00 blocks/sec exact) — eliminates cumulative thread::sleep drift
+        // that previously starved `paplay` / PipeWire and caused 'sss' crackling & dropouts!
+        next_tick += Duration::from_millis(20);
+        let now = Instant::now();
+        if next_tick > now {
+            thread::sleep(next_tick - now);
+        } else if now.duration_since(next_tick) > Duration::from_millis(120) {
+            next_tick = now;
         }
     }
 
@@ -721,14 +780,14 @@ fn sum_bus(
 fn spawn_monitor_sink(device: &str) -> Option<Child> {
     #[cfg(target_os = "linux")]
     {
-        // 1. PulseAudio / PipeWire-Pulse (`paplay`)
+        // 1. PulseAudio / PipeWire-Pulse (`paplay`) — 160ms buffer prevents underruns on Bluetooth & busy CPUs
         let mut pa = Command::new("paplay");
         pa.args([
             "--raw",
             "--format=s16le",
             "--rate=48000",
             "--channels=2",
-            "--latency-msec=40",
+            "--latency-msec=160",
             "--client-name=LeloStream",
         ]);
         if !device.is_empty() && device != "Default Output" && device != "@DEFAULT_SINK@" {
@@ -749,7 +808,7 @@ fn spawn_monitor_sink(device: &str) -> Option<Child> {
             "--format=s16",
             "--rate=48000",
             "--channels=2",
-            "--latency=40ms",
+            "--latency=160ms",
             "-",
         ]);
         pw.stdin(Stdio::piped())
@@ -934,7 +993,7 @@ fn spawn_audio_worker(source: AudioSourceSpec) -> CaptureWorker {
                             let r = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                             q.push_back(StereoSample { l, r });
                         }
-                        while q.len() > BLOCK_FRAMES * 10 {
+                        while q.len() > BLOCK_FRAMES * 18 {
                             q.pop_front();
                         }
                     }

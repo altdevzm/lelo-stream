@@ -251,6 +251,13 @@ pub struct WirecastApp {
     // Adaptive CPU/GPU frame-pacing & idle-render throttling state
     last_idle_canvas_refresh: Instant,
     program_was_non_empty: bool,
+
+    // Onboarding Tour, Unsaved-Changes Close Guard & Dynamic Titlebar State
+    pub onboarding: crate::ui::onboarding::OnboardingState,
+    saved_doc_json: String,
+    pub show_close_confirm: bool,
+    pub allow_close: bool,
+    last_window_title: String,
 }
 
 impl WirecastApp {
@@ -449,6 +456,11 @@ impl WirecastApp {
             capture_frames: 0,
             last_idle_canvas_refresh: Instant::now() - std::time::Duration::from_secs(5),
             program_was_non_empty: true,
+            onboarding: crate::ui::onboarding::OnboardingState::default(),
+            saved_doc_json: String::new(),
+            show_close_confirm: false,
+            allow_close: false,
+            last_window_title: String::new(),
         };
 
         // Auto-apply the hardware-recommended quality profile on startup so Lelo Stream matches this PC out of the box
@@ -472,7 +484,30 @@ impl WirecastApp {
         );
         // Keep fresh Wirecast startup status bar clean (details remain in Window -> Notifications)
         app.status_banner = None;
+        app.mark_document_saved();
         app
+    }
+
+    pub fn mark_document_saved(&mut self) {
+        self.saved_doc_json = serde_json::to_string(&self.doc).unwrap_or_default();
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        if self.saved_doc_json.is_empty() {
+            return false;
+        }
+        serde_json::to_string(&self.doc)
+            .map(|cur| cur != self.saved_doc_json)
+            .unwrap_or(false)
+    }
+
+    pub fn request_close_app(&mut self, ctx: &egui::Context) {
+        if self.has_unsaved_changes() || self.output.is_streaming() || self.output.is_recording() {
+            self.show_close_confirm = true;
+        } else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 
     /// Apply a hardware-recommended or user-selected quality tier to canvas, FPS, and active encoder presets.
@@ -656,6 +691,7 @@ impl WirecastApp {
         self.undo_stack.clear();
         self.shot_thumbnails.clear();
         self.selected_shot_id = None;
+        self.mark_document_saved();
         self.log_event(LogLevel::Info, "File", "Created new untitled document");
     }
 
@@ -672,42 +708,61 @@ impl WirecastApp {
             .first()
             .and_then(|l| l.shots.first())
             .map(|s| s.id);
+        self.mark_document_saved();
         self.log_event(LogLevel::Info, "File", "Loaded demo production document");
     }
 
-    pub fn cmd_save_document(&mut self) {
+    /// Save current project. Returns `true` if saved cleanly (so callers like Save & Exit know whether to proceed).
+    pub fn cmd_save_document(&mut self) -> bool {
         if let Some(path) = self.current_file_path.clone() {
             match save_document(&self.doc, &path) {
                 Ok(()) => {
                     if let Some(db) = &self.db {
                         let _ = db.record_recent_document(&path, &self.doc.name);
                     }
-                    self.log_event(LogLevel::Info, "File", format!("Saved {}", path.display()));
+                    self.mark_document_saved();
+                    self.set_status(format!("Saved project: {}", path.display()), false);
+                    true
                 }
-                Err(e) => self.log_event(LogLevel::Error, "File", e.to_string()),
+                Err(e) => {
+                    self.set_status(format!("Save failed: {e}"), true);
+                    false
+                }
             }
         } else {
-            self.cmd_save_document_as();
+            self.cmd_save_document_as()
         }
     }
 
-    pub fn cmd_save_document_as(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_file_name("broadcast.wcst")
-            .add_filter("Lelo Stream Project", &["wcst", "json"])
+    /// Open native Save As dialog defaulting to `.lelo` (Lelo Stream Project). Returns `true` if saved.
+    pub fn cmd_save_document_as(&mut self) -> bool {
+        let default_name = if self.doc.name.trim().is_empty() || self.doc.name == "Untitled 1" {
+            "production.lelo".to_string()
+        } else {
+            let clean = self.doc.name.trim().trim_end_matches(".lelo").trim_end_matches(".wcst");
+            format!("{clean}.lelo")
+        };
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Lelo Stream Project (.lelo)", &["lelo", "wcst", "json"])
             .save_file()
         {
+            if path.extension().is_none() {
+                path.set_extension("lelo");
+            }
             self.current_file_path = Some(path.clone());
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                 self.doc.name = stem.to_string();
             }
-            self.cmd_save_document();
+            self.cmd_save_document()
+        } else {
+            false
         }
     }
 
     pub fn cmd_open_document_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Lelo Stream Project", &["wcst", "json"])
+            .add_filter("Lelo Stream Project (.lelo, .wcst)", &["lelo", "wcst", "json"])
             .pick_file()
         {
             self.cmd_load_document_path(&path.to_string_lossy());
@@ -729,9 +784,10 @@ impl WirecastApp {
                 if let Some(db) = &self.db {
                     let _ = db.record_recent_document(p, &self.doc.name);
                 }
-                self.log_event(LogLevel::Info, "File", format!("Opened {}", p.display()));
+                self.mark_document_saved();
+                self.set_status(format!("Opened project: {}", p.display()), false);
             }
-            Err(e) => self.log_event(LogLevel::Error, "File", e.to_string()),
+            Err(e) => self.set_status(format!("Open failed: {e}"), true),
         }
     }
 
@@ -1437,8 +1493,8 @@ impl WirecastApp {
                     self.open_dialog(DialogKind::Preferences);
                 } else if i.key_pressed(egui::Key::X) {
                     self.cmd_cut_selected_shot();
-                } else if i.key_pressed(egui::Key::W) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if i.key_pressed(egui::Key::W) || i.key_pressed(egui::Key::Q) {
+                    self.request_close_app(ctx);
                 } else if i.key_pressed(egui::Key::Equals) {
                     self.cmd_zoom_shot_bin(true);
                 } else if i.key_pressed(egui::Key::Minus) {
@@ -1933,7 +1989,9 @@ impl WirecastApp {
         // - Render any missing shot thumbnail immediately
         // - Refresh dynamic/active/selected shots every 1200ms (instead of re-rendering every static shot every 500ms)
         // - Prune deleted shots from GPU texture map to prevent RAM/VRAM leaks
-        let periodic_thumb_due = self.last_thumb_refresh.elapsed().as_millis() >= 1200;
+        // Defer periodic Shot Bin thumbnail redraws during active Preview -> Live transitions so GO never stutters
+        let in_transition = self.compositor.transition.is_some();
+        let periodic_thumb_due = !in_transition && self.last_thumb_refresh.elapsed().as_millis() >= 1200;
         if periodic_thumb_due {
             self.last_thumb_refresh = Instant::now();
         }
@@ -2102,6 +2160,10 @@ impl WirecastApp {
                 .and_then(|e| e.to_str())
                 .map(|s| s.to_lowercase())
                 .unwrap_or_default();
+            if matches!(ext.as_str(), "lelo" | "wcst") {
+                self.cmd_load_document_path(&path.to_string_lossy());
+                continue;
+            }
             let (kind, target_layer) = match ext.as_str() {
                 "png" | "jpg" | "jpeg" | "webp" | "bmp" => (MediaKind::Image, 2usize),
                 "wav" | "mp3" | "flac" | "ogg" | "aac" | "m4a" => (MediaKind::Audio, 4usize),
@@ -2152,6 +2214,28 @@ impl WirecastApp {
 
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         let _ = self.ensure_brand_logo(ctx);
+
+        // Intercept OS close requests when the user has unsaved work or active stream/recording
+        if !self.allow_close && ctx.input(|i| i.viewport().close_requested()) {
+            if self.has_unsaved_changes() || self.output.is_streaming() || self.output.is_recording() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.show_close_confirm = true;
+            }
+        }
+
+        // Update OS window title when project name or dirty status changes
+        let title_name = self
+            .current_file_path
+            .as_ref()
+            .and_then(|p| p.file_name().and_then(|s| s.to_str()))
+            .unwrap_or(self.doc.name.as_str());
+        let dirty_mark = if self.has_unsaved_changes() { " *" } else { "" };
+        let desired_title = format!("{title_name}{dirty_mark} - Lelo Stream");
+        if desired_title != self.last_window_title {
+            self.last_window_title = desired_title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title));
+        }
+
         self.handle_keyboard_shortcuts(ctx);
         self.handle_os_dropped_files(ctx);
         self.poll_remote_controller();
@@ -3135,6 +3219,16 @@ mod tests {
         app.active_workspace = StudioWorkspace::Sports;
         let _ = ctx.run(raw_input.clone(), |c| app.render_ui(c));
         app.active_workspace = StudioWorkspace::Live;
+
+        // Exercise all 5 Onboarding slides + Save-before-close confirmation modal
+        app.active_dialog = Some(DialogKind::Welcome);
+        for s in 0..5 {
+            app.onboarding.step = s;
+            let _ = ctx.run(raw_input.clone(), |c| app.render_ui(c));
+        }
+        app.show_close_confirm = true;
+        let _ = ctx.run(raw_input.clone(), |c| app.render_ui(c));
+        app.show_close_confirm = false;
 
         // Exercise all 3 floating windows and all 27 modal dialogs (including PreBroadcastChecklist)
         app.show_audio_mixer = true;
