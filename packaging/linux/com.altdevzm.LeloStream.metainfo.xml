@@ -19,6 +19,11 @@
     <name>AltDevZM</name>
   </developer>
   <releases>
+    <release version="1.0.5" date="2026-12-29">
+      <description>
+        <p>Fixed Windows FFmpeg -thread_queue_size compatibility (real pipe:0 probe) for reliable Windows recording and streaming, and combined macOS arm64 &amp; x64 builds onto a single release runner.</p>
+      </description>
+    </release>
     <release version="1.0.4" date="2026-12-29">
       <description>
         <p>Branded 5-step Onboarding Tour with real app screenshots and hardware auto-config, native .lelo project format (with .wcst compatibility, drag-and-drop &amp; double-click open), unsaved-changes &amp; live-stream confirmation before closing, smooth zero-hiccup Preview-to-Live transitions, and Bluetooth-safe clock-locked audio playback (fixes 'sss' hiss/crackling).</p>

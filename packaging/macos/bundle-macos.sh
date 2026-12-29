@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-1.0.4}"
+VERSION="${1:-1.0.5}"
 ARCH_LABEL="${2:-$(uname -m)}"
 BIN_PATH="${3:-target/release/lelo-stream}"
 OUT_DIR="${4:-dist}"
@@ -12,7 +12,7 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/lelo-stream"
 chmod +x "${APP_DIR}/Contents/MacOS/lelo-stream"
-sed "s|<string>1.0.4</string>|<string>${VERSION}</string>|g" packaging/macos/Info.plist > "${APP_DIR}/Contents/Info.plist"
+sed "s|<string>1.0.5</string>|<string>${VERSION}</string>|g" packaging/macos/Info.plist > "${APP_DIR}/Contents/Info.plist"
 
 # Build macOS .icns from 256x256 PNG if iconutil/sips are available
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
