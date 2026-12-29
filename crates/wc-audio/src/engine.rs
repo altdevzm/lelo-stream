@@ -709,6 +709,7 @@ fn sum_bus(
 }
 
 /// Spawn native OS audio playback sink with automatic fallback (Linux: paplay -> pw-cat -> ffplay; macOS/Win: ffplay)
+#[allow(unused_variables)]
 fn spawn_monitor_sink(device: &str) -> Option<Child> {
     #[cfg(target_os = "linux")]
     {

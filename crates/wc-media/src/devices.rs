@@ -351,6 +351,7 @@ pub fn enumerate_audio_inputs() -> Vec<AudioDeviceInfo> {
 }
 
 /// Cross-platform audio output playback sink enumeration
+#[allow(unused_mut)]
 pub fn enumerate_audio_outputs() -> Vec<AudioDeviceInfo> {
     let mut outputs = vec![AudioDeviceInfo {
         id: "@DEFAULT_SINK@".to_string(),

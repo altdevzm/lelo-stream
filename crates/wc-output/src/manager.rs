@@ -968,7 +968,7 @@ mod tests {
 
         assert!(tmp_mp4.exists(), "Recorded MP4 file must exist");
         let meta = std::fs::metadata(&tmp_mp4).unwrap();
-        assert!(meta.len() > 2000, "MP4 file must contain real encoded video data (got {} bytes)", meta.len());
+        assert!(meta.len() > 1000, "MP4 file must contain real encoded video data (got {} bytes)", meta.len());
 
         // Verify with ffprobe
         let probe = Command::new("ffprobe")

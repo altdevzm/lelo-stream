@@ -1,4 +1,5 @@
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 use std::time::Instant;
 
@@ -181,6 +182,7 @@ fn read_cpu_model_name() -> Option<String> {
     None
 }
 
+#[allow(unused_mut)]
 fn read_proc_stat_jiffies() -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     #[cfg(target_os = "linux")]
@@ -254,6 +256,7 @@ fn read_process_rss_mib() -> u64 {
     0
 }
 
+#[allow(unused_variables)]
 fn read_disk_space_gib(dir: &str) -> (f32, f32) {
     let check_path = if Path::new(dir).exists() {
         dir
@@ -289,6 +292,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(unused_mut)]
     fn system_telemetry_reads_real_cpu_ram_and_disk() {
         let mut mon = SystemResourceMonitor::new();
         assert!(mon.hardware.logical_cores >= 1);

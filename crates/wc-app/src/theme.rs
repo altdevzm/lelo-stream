@@ -97,25 +97,30 @@ fn install_wirecast_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/open-sans/OpenSans-Bold.ttf",
         "/usr/share/fonts/google-carlito-fonts/Carlito-Bold.ttf",
         "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
         "/System/Library/Fonts/SFNSDisplay-Bold.otf",
         "C:\\Windows\\Fonts\\segoeuib.ttf",
         "C:\\Windows\\Fonts\\tahomabd.ttf",
     ];
+    let mut bold_chain: Vec<String> = Vec::new();
     for path in bold_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts
                 .font_data
                 .insert("wirecast_bold".into(), Arc::new(FontData::from_owned(bytes)));
-            let mut bold_chain = vec!["wirecast_bold".to_string()];
-            if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
-                bold_chain.extend(prop.iter().cloned());
-            }
-            fonts
-                .families
-                .insert(FontFamily::Name("Bold".into()), bold_chain);
+            bold_chain.push("wirecast_bold".to_string());
             break;
         }
     }
+    if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+        bold_chain.extend(prop.iter().cloned());
+    }
+    // Always bind FontFamily::Name("Bold") so headless/minimal Linux & macOS systems never panic
+    fonts
+        .families
+        .insert(FontFamily::Name("Bold".into()), bold_chain);
 
     let mono_candidates = [
         "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",

@@ -467,7 +467,7 @@ fn spawn_shared_encoder_worker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, unused_variables)]
 fn shared_encoder_loop(
     stop: Arc<AtomicBool>,
     video_rx: Receiver<Arc<Vec<u8>>>,
