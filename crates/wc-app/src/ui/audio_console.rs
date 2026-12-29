@@ -690,17 +690,20 @@ pub fn draw_selected_channel_dsp(
         props.eq_bands = default_parametric_eq_bands();
     }
 
-    ui.horizontal(|ui| {
-        ui.label(
+    ui.add(
+        egui::Label::new(
             RichText::new(format!("CHANNEL STRIP: {name}"))
                 .font(theme::bold_font(11.5))
                 .color(theme::gold()),
-        );
+        )
+        .truncate(),
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut props.eq_enabled, "EQ On");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.small_button("Reset EQ").clicked() {
                 props.eq_bands = default_parametric_eq_bands();
             }
-            ui.checkbox(&mut props.eq_enabled, "EQ On");
         });
     });
 

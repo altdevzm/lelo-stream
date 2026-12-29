@@ -92,6 +92,7 @@ pub struct WirecastApp {
     pub replay: ReplayBufferEngine,
     pub render_queue: wc_output::RenderQueueEngine,
     pub system_monitor: wc_core::SystemResourceMonitor,
+    pub hardware_recommendation: wc_core::QualityRecommendation,
 
     // GPU-backed egui/wgpu Textures
     pub preview_texture: Option<TextureHandle>,
@@ -275,6 +276,8 @@ impl WirecastApp {
         // scaling seamlessly to any output preset (720p/1080p/4K) in wc-output!
         let (comp_w, comp_h) = internal_compositor_size(doc.canvas.width, doc.canvas.height);
 
+        let available_hw_encoders = wc_output::detect_available_hw_encoders();
+        let show_welcome_on_start = preferences.show_landing_page;
         let mut app = Self {
             doc,
             current_file_path: None,
@@ -336,7 +339,11 @@ impl WirecastApp {
             mini_designer: crate::ui::mini_graphics_designer::MiniGraphicsDesignerState::new(),
             church_start: Instant::now(),
             detached_layer_window: None,
-            active_dialog: None,
+            active_dialog: if show_welcome_on_start {
+                Some(DialogKind::Welcome)
+            } else {
+                None
+            },
             prefs_tab: 0,
             selected_destination_idx: 0,
             selected_preset_idx: 0,
@@ -344,7 +351,11 @@ impl WirecastApp {
             chroma_eyedropper_active: false,
             preview_drag_mode: None,
             dragging_shot: None,
-            available_hw_encoders: wc_output::detect_available_hw_encoders(),
+            available_hw_encoders: available_hw_encoders.clone(),
+            hardware_recommendation: wc_core::recommend_quality_for_hardware(
+                &wc_core::detect_hardware_profile(),
+                &available_hw_encoders,
+            ),
             osc_udp_port: 9800,
             osc_rx: None,
             cached_usb_devices: Vec::new(),
@@ -440,6 +451,14 @@ impl WirecastApp {
             program_was_non_empty: true,
         };
 
+        // Auto-apply the hardware-recommended quality profile on startup so Lelo Stream matches this PC out of the box
+        let startup_rec = wc_core::recommend_quality_for_hardware(
+            &app.system_monitor.hardware,
+            &app.available_hw_encoders,
+        );
+        app.hardware_recommendation = startup_rec.clone();
+        app.cmd_apply_quality_recommendation(&startup_rec);
+
         app.refresh_hardware_devices();
         app.log_event(
             LogLevel::Info,
@@ -454,6 +473,36 @@ impl WirecastApp {
         // Keep fresh Wirecast startup status bar clean (details remain in Window -> Notifications)
         app.status_banner = None;
         app
+    }
+
+    /// Apply a hardware-recommended or user-selected quality tier to canvas, FPS, and active encoder presets.
+    pub fn cmd_apply_quality_recommendation(&mut self, rec: &wc_core::QualityRecommendation) {
+        self.doc.canvas = wc_core::CanvasSize {
+            width: rec.width,
+            height: rec.height,
+        };
+        self.doc.fps = rec.fps;
+        let (cw, ch) = internal_compositor_size(rec.width, rec.height);
+        self.compositor.resize(cw, ch);
+        for p in &mut self.doc.encoder_presets {
+            p.width = rec.width;
+            p.height = rec.height;
+            p.fps = rec.fps;
+            p.video_codec = rec.encoder.clone();
+            p.video_bitrate_kbps = rec.video_bitrate_kbps;
+            p.audio_bitrate_kbps = rec.audio_bitrate_kbps;
+            p.keyframe_interval_frames = (rec.fps * 2).max(30);
+            if rec.encoder == "libx264" {
+                p.quality_preset = rec.x264_preset.clone();
+            }
+        }
+        self.set_status(
+            format!(
+                "Applied recommended quality: {} ({}×{} @ {}fps, {} kbps, {})",
+                rec.tier_label, rec.width, rec.height, rec.fps, rec.video_bitrate_kbps, rec.encoder
+            ),
+            false,
+        );
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>, is_err: bool) {

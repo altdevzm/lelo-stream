@@ -37,7 +37,11 @@ pub use storage::{
     AppDatabase, autosave_path, check_autosave_recovery, clear_autosave_recovery, load_document,
     save_document, write_autosave_snapshot,
 };
-pub use system::{HardwareProfile, ResourceSnapshot, SystemResourceMonitor, detect_hardware_profile};
+pub use system::{
+    HardwareProfile, QualityRecommendation, ResourceSnapshot, SystemResourceMonitor,
+    detect_hardware_profile, pick_best_encoder, quality_tiers_for_hardware,
+    recommend_quality_for_hardware,
+};
 pub use template_catalog::{
     ModularTemplateItem, TEMPLATE_CATEGORIES, build_modular_template_shot,
     modular_template_catalog,

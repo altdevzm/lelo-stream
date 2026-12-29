@@ -2961,22 +2961,110 @@ fn draw_about_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
 /// Welcome to Wirecast (`vaLandingPageGlass` / `rsrc/landing_page.xml`)
 fn draw_welcome_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
     let mut open = true;
+    let hw = app.system_monitor.hardware.clone();
+    let rec = app.hardware_recommendation.clone();
+    let tiers = wc_core::quality_tiers_for_hardware(&hw, &app.available_hw_encoders);
+    let ram_label = if hw.total_ram_mib > 0 {
+        format!("{:.1} GiB RAM", hw.total_ram_mib as f32 / 1024.0)
+    } else {
+        "System RAM".into()
+    };
+    let enc_label = if rec.encoder == "libx264" {
+        "Software CPU (libx264)".to_string()
+    } else {
+        format!("Hardware GPU ({})", rec.encoder)
+    };
+
     egui::Window::new("Welcome to Lelo Stream")
         .open(&mut open)
-        .default_size([720.0, 440.0])
+        .default_size([740.0, 480.0])
         .show(ctx, |ui| {
+            // Hardware-Aware Recommended Quality Card (OBS Auto-Config style)
+            egui::Frame::NONE
+                .fill(Color32::from_rgb(30, 34, 42))
+                .stroke(egui::Stroke::new(1.0_f32, theme::gold()))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if let Some(logo_tex) = &app.brand_logo_texture {
+                            ui.image((logo_tex.id(), Vec2::splat(36.0)));
+                            ui.add_space(6.0);
+                        }
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("DETECTED HARDWARE & RECOMMENDED QUALITY")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(theme::gold()),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  ·  {} threads  ·  {}  ·  {}",
+                                    hw.cpu_model, hw.logical_cores, ram_label, enc_label
+                                ))
+                                .size(11.0)
+                                .color(theme::text_primary()),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new(format!("Recommended: {}  ({})", rec.tier_label, rec.summary()))
+                                    .strong()
+                                    .color(theme::live_green()),
+                            );
+                            ui.label(
+                                RichText::new(&rec.reason)
+                                    .size(10.5)
+                                    .color(theme::text_muted()),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Apply Recommended")
+                                            .strong()
+                                            .color(Color32::from_rgb(18, 20, 26)),
+                                    )
+                                    .fill(theme::gold())
+                                    .min_size(Vec2::new(132.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                app.cmd_apply_quality_recommendation(&rec);
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Switch tier:").size(10.5).color(theme::text_muted()));
+                        for tier in &tiers {
+                            let active = app.doc.canvas.width == tier.width
+                                && app.doc.canvas.height == tier.height
+                                && app.doc.fps == tier.fps;
+                            if ui
+                                .selectable_label(active, format!("{} ({}k)", tier.tier_label, tier.video_bitrate_kbps))
+                                .on_hover_text(&tier.reason)
+                                .clicked()
+                            {
+                                app.cmd_apply_quality_recommendation(tier);
+                            }
+                        }
+                    });
+                });
+
+            ui.add_space(10.0);
+
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(400.0);
-                    ui.horizontal(|ui| {
-                        if let Some(logo_tex) = &app.brand_logo_texture {
-                            ui.image((logo_tex.id(), Vec2::splat(40.0)));
-                            ui.add_space(6.0);
-                        }
-                        ui.heading(RichText::new("Lelo Stream Live Production Studio").color(theme::gold()));
-                    });
+                    ui.heading(RichText::new("Lelo Stream Live Production Studio").color(theme::gold()));
                     ui.label("Multi-layer live switching, GPU compositing, audio mixing, Instant Replay, RTMP/SRT broadcasting, and disk recording.");
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.label(RichText::new("Quick Actions").strong());
                     if ui.button("Create New Empty Document").clicked() {
                         app.cmd_new_document();
@@ -3010,9 +3098,9 @@ fn draw_welcome_dialog(app: &mut WirecastApp, ctx: &egui::Context) {
             });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut app.preferences.show_landing_page, "Show landing page on startup");
+                ui.checkbox(&mut app.preferences.show_landing_page, "Show hardware guide & landing page on startup");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Continue").clicked() {
+                    if ui.button("Continue to Studio").clicked() {
                         app.active_dialog = None;
                     }
                 });

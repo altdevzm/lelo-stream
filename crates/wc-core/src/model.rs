@@ -2971,7 +2971,7 @@ impl Default for AppPreferences {
             .to_string();
         Self {
             open_last_document: true,
-            show_landing_page: false,
+            show_landing_page: true,
             show_viewership: true,
             transition_button_count: 2,
             default_canvas_size: CanvasSize::default(),

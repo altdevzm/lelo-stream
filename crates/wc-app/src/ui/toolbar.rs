@@ -481,8 +481,9 @@ pub fn draw_status_bar(app: &mut WirecastApp, ctx: &egui::Context) {
                     let stat_resp = ui.add(
                         egui::Label::new(
                             RichText::new(format!(
-                                "Dropped {dropped}   {:.2} Mbps{enc_str}CPU: {:.0}%   RAM: {} MB   FPS: {:.0} / {}",
+                                "Dropped {dropped}   {:.2} Mbps{enc_str}CPU: {:.0}% (Sys {:.0}%)   RAM: {} MB   FPS: {:.0} / {}",
                                 mbps,
+                                sys.process_cpu_pct,
                                 sys.total_cpu_pct,
                                 sys.process_rss_mib,
                                 app.measured_render_fps,

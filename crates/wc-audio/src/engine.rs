@@ -218,6 +218,7 @@ fn mixer_loop(
     stem_recorder: Arc<Mutex<Option<MultitrackStemRecorder>>>,
 ) {
     let mut workers: HashMap<Uuid, CaptureWorker> = HashMap::new();
+    let mut last_resync_at: HashMap<Uuid, Instant> = HashMap::new();
     let mut dsp_chains: HashMap<Uuid, DspChain> = HashMap::new();
     let mut master_dsp = DspChain::new();
     let mut ebu_meter = EbuR128Meter::new();
@@ -244,6 +245,7 @@ fn mixer_loop(
         workers.retain(|id, w| {
             if !active_ids.contains(id) {
                 w.stop.store(true, Ordering::Relaxed);
+                last_resync_at.remove(id);
                 false
             } else {
                 true
@@ -278,9 +280,15 @@ fn mixer_loop(
 
                     let target_ms = (position_secs.max(0.0) * 1000.0) as u64;
                     let decoded_ms = w.decoded_pos_ms.load(Ordering::Relaxed);
-                    // Only force a seek respawn if video and audio drifted > 1.5s (e.g. user scrubbed timeline)
-                    if target_ms.abs_diff(decoded_ms) > 1500 && *playing {
+                    // Tight OBS-grade lip-sync resync: resync if video & audio drift > 250ms
+                    // (with 1.5s cooldown so startup buffering never thrash-seeks!)
+                    let cooldown_ok = last_resync_at
+                        .get(&req.layer_id)
+                        .map(|t| t.elapsed() >= Duration::from_millis(1500))
+                        .unwrap_or(true);
+                    if target_ms.abs_diff(decoded_ms) > 250 && *playing && cooldown_ok {
                         *w.seek_request_ms.write() = Some(target_ms);
+                        last_resync_at.insert(req.layer_id, Instant::now());
                     }
                 }
             }

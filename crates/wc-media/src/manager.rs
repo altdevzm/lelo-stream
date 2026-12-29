@@ -335,6 +335,10 @@ impl MediaEngine {
 
                     let mut cmd = Command::new("ffmpeg");
                     cmd.args(["-hide_banner", "-loglevel", "error"]);
+                    if is_media_file {
+                        // Use OS GPU hardware decoding (VAAPI/VideoToolbox/D3D11VA/NVDEC) with automatic software fallback
+                        cmd.args(["-hwaccel", "auto", "-threads", "2"]);
+                    }
                     if is_media_file && start_at > 0.05 {
                         cmd.args(["-ss", &format!("{start_at:.3}")]);
                     }

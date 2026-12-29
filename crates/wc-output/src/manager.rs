@@ -518,19 +518,17 @@ fn run_ffmpeg_output_pipeline(
     telemetry: Arc<RwLock<DestinationTelemetry>>,
 ) {
     let started = Instant::now();
-    // Use a named FIFO on Unix (Linux/macOS) for real synchronized 48kHz stereo PCM audio input alongside rawvideo stdin
-    let fifo_path = std::env::temp_dir().join(format!("wc_audio_{}.pcm", Uuid::new_v4()));
-    #[cfg(unix)]
-    let has_audio_fifo = dest.kind != DestinationKind::VirtualCamera
-        && Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-    #[cfg(not(unix))]
-    let has_audio_fifo = false;
 
     loop {
+        // Cross-platform synchronized 48kHz stereo PCM audio bridge:
+        // Unix named FIFO on Linux/macOS; zero-unsafe localhost TCP bridge on Windows!
+        let audio_bridge = if dest.kind != DestinationKind::VirtualCamera && preset.audio_enabled {
+            crate::distributor::AudioBridge::create("wc_audio")
+        } else {
+            None
+        };
+        let has_audio_fifo = audio_bridge.is_some();
+
         let is_vaapi = preset.video_codec.ends_with("_vaapi")
             && Path::new("/dev/dri/renderD128").exists();
 
@@ -540,6 +538,10 @@ fn run_ffmpeg_output_pipeline(
             cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
         }
         cmd.args([
+            "-fflags",
+            "+genpts",
+            "-thread_queue_size",
+            "1024",
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -552,8 +554,10 @@ fn run_ffmpeg_output_pipeline(
             "pipe:0",
         ]);
 
-        if has_audio_fifo {
+        if let Some(ref bridge) = audio_bridge {
             cmd.args([
+                "-thread_queue_size",
+                "1024",
                 "-f",
                 "s16le",
                 "-ar",
@@ -561,7 +565,7 @@ fn run_ffmpeg_output_pipeline(
                 "-ac",
                 "2",
                 "-i",
-                &fifo_path.to_string_lossy(),
+                &bridge.ffmpeg_input_arg(),
             ]);
         }
 
@@ -592,7 +596,7 @@ fn run_ffmpeg_output_pipeline(
             if !preset.video_enabled {
                 cmd.arg("-vn");
             } else {
-                cmd.args(["-c:v", vcodec]);
+                cmd.args(["-c:v", vcodec, "-r", &preset.fps.clamp(1, 60).to_string(), "-fps_mode", "cfr"]);
                 if !is_vaapi {
                     cmd.args(["-pix_fmt", "yuv420p"]);
                 }
@@ -668,6 +672,8 @@ fn run_ffmpeg_output_pipeline(
                     &preset.audio_codec
                 };
                 cmd.args([
+                    "-af",
+                    "aresample=async=1000:first_pts=0",
                     "-c:a",
                     acodec,
                     "-b:a",
@@ -704,44 +710,22 @@ fn run_ffmpeg_output_pipeline(
         let mut child: Child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
+                if let Some(bridge) = audio_bridge {
+                    bridge.cleanup();
+                }
                 telemetry.write().state = OutputStateKind::Error(e.to_string());
                 break;
             }
         };
 
-        // Spawn audio FIFO writer thread if audio FIFO enabled
+        // Shared monotonic master clock (OBS-style) locked to both CFR video & audio bridge
+        let master_clock = Instant::now();
+
+        // Spawn clock-locked cross-platform audio feeder (Unix FIFO or Windows TCP loopback)
         let audio_stop = Arc::new(AtomicBool::new(false));
-        let audio_thread = if has_audio_fifo {
-            let fifo_w = fifo_path.clone();
-            let arx = audio_rx.clone();
-            let astop = audio_stop.clone();
-            Some(thread::spawn(move || {
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&fifo_w) {
-                    let silence = vec![0u8; 960 * 4];
-                    while !astop.load(Ordering::Relaxed) {
-                        match arx.recv_timeout(Duration::from_millis(25)) {
-                            Ok(samples) => {
-                                let mut bytes = Vec::with_capacity(samples.len() * 2);
-                                for s in samples {
-                                    bytes.extend_from_slice(&s.to_le_bytes());
-                                }
-                                if f.write_all(&bytes).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                                if f.write_all(&silence).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                }
-            }))
-        } else {
-            None
-        };
+        let audio_thread = audio_bridge.and_then(|bridge| {
+            bridge.spawn_feeder("wc-out-aud-feed", audio_rx.clone(), audio_stop.clone(), master_clock)
+        });
 
         // Spawn stderr parser for live bitrate/fps telemetry
         let tel_err = telemetry.clone();
@@ -765,22 +749,46 @@ fn run_ffmpeg_output_pipeline(
 
         telemetry.write().state = OutputStateKind::Live;
 
-        // Feed live video frames to ffmpeg stdin
+        // Feed live video frames to ffmpeg stdin with OBS-style CFR frame pacing
+        let out_fps = canvas_fps.clamp(1, 60) as u64;
+        let frame_interval = Duration::from_nanos(1_000_000_000 / out_fps);
         if let Some(mut stdin) = child.stdin.take() {
+            let mut last_frame: Option<Arc<Vec<u8>>> = None;
+            let mut sent_frames: u64 = 0;
+
             while !stop.load(Ordering::Relaxed) {
-                match video_rx.recv_timeout(Duration::from_millis(40)) {
-                    Ok(frame) => {
-                        if stdin.write_all(&frame).is_err() {
-                            break;
+                while let Ok(f) = video_rx.try_recv() {
+                    last_frame = Some(f);
+                }
+
+                if last_frame.is_some() {
+                    let target_time =
+                        master_clock + Duration::from_nanos((sent_frames * 1_000_000_000) / out_fps);
+                    let now = Instant::now();
+                    if target_time > now {
+                        let wait = (target_time - now).min(frame_interval);
+                        if let Ok(newer) = video_rx.recv_timeout(wait) {
+                            last_frame = Some(newer);
                         }
-                        let mut t = telemetry.write();
-                        t.frames_encoded += 1;
-                        t.elapsed_secs = started.elapsed().as_secs_f64();
+                        if Instant::now() + Duration::from_millis(1) < target_time {
+                            continue;
+                        }
                     }
-                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                        telemetry.write().elapsed_secs = started.elapsed().as_secs_f64();
+                    if stdin.write_all(last_frame.as_ref().unwrap()).is_err() {
+                        break;
                     }
-                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    sent_frames += 1;
+                    let mut t = telemetry.write();
+                    t.frames_encoded += 1;
+                    t.elapsed_secs = started.elapsed().as_secs_f64();
+                } else {
+                    match video_rx.recv_timeout(Duration::from_millis(20)) {
+                        Ok(f) => last_frame = Some(f),
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            telemetry.write().elapsed_secs = started.elapsed().as_secs_f64();
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
             }
             drop(stdin); // Closes video pipe cleanly so MP4 moov atom is finalized!
@@ -805,10 +813,6 @@ fn run_ffmpeg_output_pipeline(
 
         telemetry.write().state = OutputStateKind::Reconnecting;
         thread::sleep(Duration::from_secs(3));
-    }
-
-    if has_audio_fifo {
-        let _ = std::fs::remove_file(&fifo_path);
     }
 }
 

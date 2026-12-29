@@ -492,6 +492,10 @@ fn shared_encoder_loop(
     }
 
     cmd.args([
+        "-fflags",
+        "+genpts",
+        "-thread_queue_size",
+        "1024",
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -504,36 +508,30 @@ fn shared_encoder_loop(
         "pipe:0",
     ]);
 
-    // Synchronized 48kHz stereo PCM audio via Unix FIFO (same proven mechanism as wc-output/manager)
-    #[cfg(unix)]
-    let audio_fifo_path = std::env::temp_dir().join(format!("wc_shared_aud_{}.pcm", Uuid::new_v4()));
-    #[cfg(unix)]
-    let has_audio_fifo = preset.audio_enabled
-        && Command::new("mkfifo")
-            .arg(&audio_fifo_path)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-    #[cfg(not(unix))]
-    let has_audio_fifo = false;
-
-    #[cfg(unix)]
+    // Cross-platform synchronized 48kHz stereo PCM audio bridge:
+    // - Unix (Linux/macOS): named FIFO (with TCP loopback fallback)
+    // - Windows: zero-unsafe localhost TCP loopback (`tcp://127.0.0.1:<port>`, TCP_NODELAY)
+    let audio_bridge = if preset.audio_enabled {
+        AudioBridge::create("wc_shared_aud")
+    } else {
+        None
+    };
+    let has_audio_fifo = audio_bridge.is_some();
     let mut audio_writer_handle: Option<JoinHandle<()>> = None;
 
-    if has_audio_fifo {
-        #[cfg(unix)]
-        {
-            cmd.args([
-                "-f",
-                "s16le",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-i",
-                &audio_fifo_path.to_string_lossy(),
-            ]);
-        }
+    if let Some(ref bridge) = audio_bridge {
+        cmd.args([
+            "-thread_queue_size",
+            "1024",
+            "-f",
+            "s16le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
+            &bridge.ffmpeg_input_arg(),
+        ]);
     }
 
     let vcodec = if use_vaapi {
@@ -563,6 +561,8 @@ fn shared_encoder_loop(
         vcodec,
         "-r",
         &fps.to_string(),
+        "-fps_mode",
+        "cfr",
         "-g",
         &preset.keyframe_interval_frames.max(1).to_string(),
         "-colorspace",
@@ -599,6 +599,8 @@ fn shared_encoder_loop(
 
     if has_audio_fifo {
         cmd.args([
+            "-af",
+            "aresample=async=1000:first_pts=0",
             "-c:a",
             "aac",
             "-b:a",
@@ -619,43 +621,19 @@ fn shared_encoder_loop(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => {
-            #[cfg(unix)]
-            let _ = std::fs::remove_file(&audio_fifo_path);
+            if let Some(bridge) = audio_bridge {
+                bridge.cleanup();
+            }
             return;
         }
     };
 
-    #[cfg(unix)]
-    if has_audio_fifo {
-        let fifo_c = audio_fifo_path.clone();
+    // Shared monotonic master clock (OBS-style) so Video CFR pacer and Audio pacer start at exact t=0
+    let master_clock = Instant::now();
+
+    if let Some(bridge) = audio_bridge {
         let stop_a = stop.clone();
-        audio_writer_handle = thread::Builder::new()
-            .name("wc-shared-aud-feed".into())
-            .spawn(move || {
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&fifo_c) {
-                    let silence = vec![0u8; 960 * 4];
-                    while !stop_a.load(Ordering::Relaxed) {
-                        match audio_rx.recv_timeout(Duration::from_millis(25)) {
-                            Ok(samples) => {
-                                let mut bytes = Vec::with_capacity(samples.len() * 2);
-                                for s in samples {
-                                    bytes.extend_from_slice(&s.to_le_bytes());
-                                }
-                                if f.write_all(&bytes).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                                if f.write_all(&silence).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                }
-            })
-            .ok();
+        audio_writer_handle = bridge.spawn_feeder("wc-shared-aud-feed", audio_rx, stop_a, master_clock);
     }
 
     // Spawn stdout packet reader + zero-copy Arc fan-out thread
@@ -702,21 +680,54 @@ fn shared_encoder_loop(
         })
         .ok();
 
-    // Feed Program RGBA frames into the ONE shared encoder stdin
+    // OBS-style CFR Video Pacer: strictly emits 1 frame every (1/canvas_fps) locked to master_clock.
+    // Repeats the last good frame whenever the UI renders slower than target FPS (prevents slow-mo & A/V drift!)
+    // and drains stale queued frames (latest-frame-wins) so latency never builds up.
     let expected_bytes = (canvas_w * canvas_h * 4) as usize;
+    let out_fps = canvas_fps.clamp(1, 60) as u64;
+    let frame_interval = Duration::from_nanos(1_000_000_000 / out_fps);
     if let Some(mut stdin) = child.stdin.take() {
+        let mut last_frame: Option<Arc<Vec<u8>>> = None;
+        let mut sent_frames: u64 = 0;
+
         while !stop.load(Ordering::Relaxed) {
-            match video_rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(frame) => {
-                    if frame.len() == expected_bytes {
-                        if stdin.write_all(&frame).is_err() {
-                            break;
+            // Drain channel so we always hold the freshest compositor frame
+            while let Ok(f) = video_rx.try_recv() {
+                if f.len() == expected_bytes {
+                    last_frame = Some(f);
+                }
+            }
+
+            if last_frame.is_some() {
+                let target_time = master_clock + Duration::from_nanos((sent_frames * 1_000_000_000) / out_fps);
+                let now = Instant::now();
+                if target_time > now {
+                    let wait = (target_time - now).min(frame_interval);
+                    if let Ok(newer) = video_rx.recv_timeout(wait) {
+                        if newer.len() == expected_bytes {
+                            last_frame = Some(newer);
                         }
-                        frames_encoded.fetch_add(1, Ordering::Relaxed);
+                    }
+                    // Continue waiting until slot time if we still woke early
+                    if Instant::now() + Duration::from_millis(1) < target_time {
+                        continue;
                     }
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                let latest = last_frame.as_ref().unwrap();
+                if stdin.write_all(latest).is_err() {
+                    break;
+                }
+                sent_frames += 1;
+                frames_encoded.fetch_add(1, Ordering::Relaxed);
+            } else {
+                // Waiting for first valid frame — avoid advancing CFR clock before stream starts
+                match video_rx.recv_timeout(Duration::from_millis(20)) {
+                    Ok(f) if f.len() == expected_bytes => {
+                        last_frame = Some(f);
+                    }
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    _ => {}
+                }
             }
         }
         // Close stdin cleanly so FFmpeg flushes final GOP & MPEG-TS packets!
@@ -727,12 +738,178 @@ fn shared_encoder_loop(
     if let Some(h) = reader_handle {
         let _ = h.join();
     }
+    if let Some(h) = audio_writer_handle {
+        let _ = h.join();
+    }
+}
+
+/// Cross-platform synchronized 48kHz stereo S16LE audio bridge to FFmpeg:
+/// - **Linux / macOS**: Unix named FIFO (`mkfifo`), falling back to loopback TCP if needed.
+/// - **Windows**: Pure-Rust zero-`unsafe` loopback TCP bridge (`tcp://127.0.0.1:<port>` with `TCP_NODELAY`).
+pub(crate) enum AudioBridge {
     #[cfg(unix)]
-    {
-        if let Some(h) = audio_writer_handle {
-            let _ = h.join();
+    UnixFifo(std::path::PathBuf),
+    TcpLoopback(std::net::TcpListener, std::net::SocketAddr),
+}
+
+impl AudioBridge {
+    pub fn create(prefix: &str) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            let fifo_path = std::env::temp_dir().join(format!("{prefix}_{}.pcm", Uuid::new_v4()));
+            if Command::new("mkfifo")
+                .arg(&fifo_path)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                return Some(Self::UnixFifo(fifo_path));
+            }
         }
-        let _ = std::fs::remove_file(&audio_fifo_path);
+        let _ = prefix;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+        let addr = listener.local_addr().ok()?;
+        let _ = listener.set_nonblocking(true);
+        Some(Self::TcpLoopback(listener, addr))
+    }
+
+    pub fn ffmpeg_input_arg(&self) -> String {
+        match self {
+            #[cfg(unix)]
+            Self::UnixFifo(p) => p.to_string_lossy().to_string(),
+            Self::TcpLoopback(_, addr) => format!("tcp://127.0.0.1:{}", addr.port()),
+        }
+    }
+
+    pub fn spawn_feeder(
+        self,
+        thread_name: &str,
+        audio_rx: Receiver<Vec<i16>>,
+        stop: Arc<AtomicBool>,
+        master_clock: Instant,
+    ) -> Option<JoinHandle<()>> {
+        thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || match self {
+                #[cfg(unix)]
+                Self::UnixFifo(path) => {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&path) {
+                        write_clock_locked_audio_stream(&mut f, audio_rx, stop, master_clock);
+                    }
+                    let _ = std::fs::remove_file(&path);
+                }
+                Self::TcpLoopback(listener, _) => {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        match listener.accept() {
+                            Ok((mut stream, _)) => {
+                                let _ = stream.set_nodelay(true);
+                                let _ = stream.set_nonblocking(false);
+                                write_clock_locked_audio_stream(
+                                    &mut stream,
+                                    audio_rx,
+                                    stop,
+                                    master_clock,
+                                );
+                                break;
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            })
+            .ok()
+    }
+
+    pub fn cleanup(self) {
+        #[cfg(unix)]
+        if let Self::UnixFifo(path) = self {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// OBS-style clock-locked 48kHz stereo S16LE audio stream feeder (shared by Unix FIFO & Windows TCP bridge).
+/// Guarantees zero cumulative A/V drift:
+/// 1. Drains stale pre-start samples so audio t=0 matches video t=0.
+/// 2. Tracks `frames_written` against `master_clock.elapsed() * 48000` (exact sample debt).
+/// 3. Never injects extra silence on top of arriving audio — inserts silence ONLY when the
+///    wall-clock truly outruns the buffer by >40ms, and trims excess buffered audio if >160ms
+///    ahead (same drift-correction philosophy as OBS Studio `audio-io.c`).
+pub(crate) fn write_clock_locked_audio_stream<W: Write>(
+    writer: &mut W,
+    audio_rx: Receiver<Vec<i16>>,
+    stop: Arc<AtomicBool>,
+    master_clock: Instant,
+) {
+    use std::collections::VecDeque;
+
+    const SAMPLE_RATE: u64 = 48_000;
+    const CHANNELS: usize = 2;
+    const CHUNK_FRAMES: usize = 960; // 20 ms
+    const MAX_QUEUE_FRAMES: usize = (SAMPLE_RATE as usize * 160) / 1000; // 160 ms cap
+    const SILENCE_LEAD_FRAMES: u64 = (SAMPLE_RATE * 40) / 1000; // pad only if behind by >40 ms
+
+    // Discard any stale PCM queued before FFmpeg connected so t=0 aligns with video
+    while audio_rx.try_recv().is_ok() {}
+
+    let mut queue: VecDeque<i16> = VecDeque::with_capacity(CHUNK_FRAMES * CHANNELS * 4);
+    let mut frames_written: u64 = 0;
+    let silence_bytes = vec![0u8; CHUNK_FRAMES * CHANNELS * 2];
+    let mut out_bytes = Vec::with_capacity(CHUNK_FRAMES * CHANNELS * 2);
+
+    while !stop.load(Ordering::Relaxed) {
+        let mut disconnected = false;
+        loop {
+            match audio_rx.try_recv() {
+                Ok(samples) => {
+                    queue.extend(samples);
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if disconnected && queue.is_empty() {
+            break;
+        }
+
+        let queued_frames = queue.len() / CHANNELS;
+        if queued_frames > MAX_QUEUE_FRAMES {
+            let drop_samples = (queued_frames - MAX_QUEUE_FRAMES) * CHANNELS;
+            queue.drain(..drop_samples);
+        }
+
+        let elapsed_frames = (master_clock.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u64;
+
+        if queue.len() >= CHUNK_FRAMES * CHANNELS {
+            out_bytes.clear();
+            for _ in 0..(CHUNK_FRAMES * CHANNELS) {
+                if let Some(s) = queue.pop_front() {
+                    out_bytes.extend_from_slice(&s.to_le_bytes());
+                }
+            }
+            if writer.write_all(&out_bytes).is_err() {
+                break;
+            }
+            frames_written += CHUNK_FRAMES as u64;
+        } else if elapsed_frames > frames_written.saturating_add(SILENCE_LEAD_FRAMES) {
+            if writer.write_all(&silence_bytes).is_err() {
+                break;
+            }
+            frames_written += CHUNK_FRAMES as u64;
+        } else {
+            match audio_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(samples) => queue.extend(samples),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            }
+        }
     }
 }
 
@@ -1012,5 +1189,41 @@ mod tests {
             assert!(out.contains("h264") && out.contains("320,180"), "invalid mp4 probe: {out}");
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn tcp_loopback_audio_bridge_streams_clock_locked_pcm() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _ = listener.set_nonblocking(true);
+        let bridge = AudioBridge::TcpLoopback(listener, addr);
+        assert!(bridge.ffmpeg_input_arg().starts_with("tcp://127.0.0.1:"));
+
+        let (tx, rx) = bounded::<Vec<i16>>(8);
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = bridge
+            .spawn_feeder("test-tcp-aud", rx, stop.clone(), Instant::now())
+            .expect("spawn tcp audio feeder");
+
+        let mut client = std::net::TcpStream::connect(addr).expect("connect loopback");
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+
+        // Feed 1 real 20ms stereo block (960 frames * 2 channels = 1920 samples) after feeder starts
+        thread::sleep(Duration::from_millis(15));
+        let test_block: Vec<i16> = (0..1920).map(|i| ((i % 200) * 100) as i16).collect();
+        tx.send(test_block.clone()).unwrap();
+
+        let mut recv_buf = vec![0u8; 1920 * 2];
+        std::io::Read::read_exact(&mut client, &mut recv_buf).expect("receive 20ms PCM block");
+        let got_samples: Vec<i16> = recv_buf
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(got_samples, test_block);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 }
