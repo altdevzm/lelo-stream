@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Lelo Stream
+GenericName=Live Video Production & Broadcasting Studio
+Comment=Professional live video switching, multi-platform streaming, audio mixing, NLE editing, and church worship presentation studio
+Exec=lelo-stream %F
+Icon=com.altdevzm.LeloStream
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Audio;Recorder;TV;
+Keywords=streaming;broadcast;live;video;audio;church;scoreboard;rtmp;srt;ndi;
+StartupNotify=true
+StartupWMClass=lelo-stream

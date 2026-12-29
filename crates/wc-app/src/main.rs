@@ -1,0 +1,46 @@
+mod app;
+mod icons;
+mod theme;
+mod ui;
+
+use app::WirecastApp;
+use eframe::egui;
+use std::sync::Arc;
+
+fn load_app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/lelo_logo.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
+fn main() -> eframe::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Untitled 1 - Lelo Stream")
+        .with_inner_size([1440.0, 860.0])
+        .with_min_inner_size([1200.0, 680.0]);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
+    let native_options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Lelo Stream",
+        native_options,
+        Box::new(|cc| {
+            theme::apply_wirecast_theme(&cc.egui_ctx);
+            Ok(Box::new(WirecastApp::new(cc)))
+        }),
+    )
+}

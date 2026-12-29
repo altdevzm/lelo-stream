@@ -1,0 +1,16 @@
+[package]
+name = "wc-render"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wc-core = { path = "../wc-core" }
+wc-media = { path = "../wc-media" }
+ab_glyph.workspace = true
+chrono.workspace = true
+image.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+uuid.workspace = true
+wgpu.workspace = true

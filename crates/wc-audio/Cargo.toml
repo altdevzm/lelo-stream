@@ -1,0 +1,12 @@
+[package]
+name = "wc-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wc-core = { path = "../wc-core" }
+anyhow.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+uuid.workspace = true
+chrono.workspace = true

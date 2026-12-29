@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.altdevzm.LeloStream</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Lelo Stream</name>
+  <summary>Professional Live Video Production, Audio Mixing, NLE &amp; Church Presentation Studio</summary>
+  <description>
+    <p>
+      Lelo Stream is a lightweight, native Rust + wgpu desktop studio for live video production,
+      multi-destination broadcasting (RTMP, RTMPS, SRT, RIST, WebRTC/WHIP, HLS, MPEG-DASH, NDI),
+      professional DAW-grade audio mixing, non-linear video editing, colour grading, sports scoreboards,
+      modular lower thirds, and offline-first church worship presentation.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.altdevzm.LeloStream.desktop</launchable>
+  <url type="homepage">https://github.com/altdevzm/lelo-stream</url>
+  <developer id="com.altdevzm">
+    <name>AltDevZM</name>
+  </developer>
+  <releases>
+    <release version="1.0.0" date="2026-12-29">
+      <description>
+        <p>Initial v1.0.0 public release for Linux (DEB, RPM, Flatpak, AppImage), Windows, and macOS.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1" />
+</component>

@@ -1,0 +1,35 @@
+id: com.altdevzm.LeloStream
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+command: lelo-stream
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=all
+  - --filesystem=home
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.FileChooser
+modules:
+  - name: lelo-stream
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 lelo-stream /app/bin/lelo-stream
+      - install -Dm644 com.altdevzm.LeloStream.desktop /app/share/applications/com.altdevzm.LeloStream.desktop
+      - install -Dm644 com.altdevzm.LeloStream.metainfo.xml /app/share/metainfo/com.altdevzm.LeloStream.metainfo.xml
+      - install -Dm644 com.altdevzm.LeloStream.svg /app/share/icons/hicolor/scalable/apps/com.altdevzm.LeloStream.svg
+      - install -Dm644 lelo_logo.png /app/share/icons/hicolor/256x256/apps/com.altdevzm.LeloStream.png
+    sources:
+      - type: file
+        path: ../../target/release/lelo-stream
+      - type: file
+        path: com.altdevzm.LeloStream.desktop
+      - type: file
+        path: com.altdevzm.LeloStream.metainfo.xml
+      - type: file
+        path: com.altdevzm.LeloStream.svg
+      - type: file
+        path: ../../crates/wc-app/assets/lelo_logo.png

@@ -1,0 +1,14 @@
+[package]
+name = "wc-output"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+wc-core = { path = "../wc-core" }
+anyhow.workspace = true
+chrono.workspace = true
+crossbeam-channel.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
