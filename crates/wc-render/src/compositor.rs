@@ -168,7 +168,14 @@ impl CompositorEngine {
 
         // 2. Render Program (Live) bus — with Smooth Motion Build-In/Out or Stinger alpha overlay if running
         let active_tr = self.transition.clone();
-        let finished = if let Some(tr) = active_tr {
+        let live_ids_now: Vec<Option<Uuid>> =
+            doc.master_layers.iter().map(|l| l.live_shot_id).collect();
+        let finished = if active_tr.is_none() && live_ids_now == preview_ids {
+            // Preview and Program show identical shots: reuse the Preview render (one memcpy)
+            // instead of compositing every layer a second time.
+            self.program_rgba.copy_from_slice(&self.preview_rgba);
+            false
+        } else if let Some(tr) = active_tr {
             let len = (self.width * self.height * 4) as usize;
             if self.scratch_from.len() != len {
                 self.scratch_from.resize(len, 0);
@@ -251,13 +258,11 @@ impl CompositorEngine {
             );
             t >= 1.0
         } else {
-            let live_ids: Vec<Option<Uuid>> =
-                doc.master_layers.iter().map(|l| l.live_shot_id).collect();
             composite_bus(
                 self.width,
                 self.height,
                 doc,
-                &live_ids,
+                &live_ids_now,
                 media,
                 time_secs,
                 MotionPhase::Static,
@@ -484,6 +489,7 @@ fn composite_shot_layer(
 
     // Obtain source RGBA pixels
     let owned_buf: Vec<u8>;
+    let shared_buf: std::sync::Arc<Vec<u8>>;
     let (src_rgba, src_w, src_h): (&[u8], u32, u32) = match &layer.source {
         SourceSpec::SolidColorWidget(cfg) => {
             owned_buf = render_solid_color(dst_w, dst_h, cfg, time_secs);
@@ -543,16 +549,18 @@ fn composite_shot_layer(
             let idx = ((time_secs / cfg.interval_secs.max(0.5) as f64) as usize)
                 % cfg.image_paths.len();
             if let Some(frame) = media.load_image_cached(&cfg.image_paths[idx]) {
-                owned_buf = (*frame.rgba).clone();
-                (&owned_buf, frame.width, frame.height)
+                // Zero-copy: share decoded image via Arc instead of cloning megabytes each frame
+                shared_buf = frame.rgba.clone();
+                (shared_buf.as_slice(), frame.width, frame.height)
             } else {
                 return;
             }
         }
         _ => {
             if let Some(frame) = media.latest_frame(layer.id) {
-                owned_buf = (*frame.rgba).clone();
-                (&owned_buf, frame.width, frame.height)
+                // Zero-copy: share decoded video frame via Arc (was a full multi-MB clone per layer per frame)
+                shared_buf = frame.rgba.clone();
+                (shared_buf.as_slice(), frame.width, frame.height)
             } else {
                 // Source connecting placeholder badge
                 let label = format!("CONNECTING: {}", layer.name);
@@ -693,9 +701,11 @@ fn composite_shot_layer(
     let dw = dst_w as usize;
     let row_bytes = dw * 4;
 
+    // Batch rows into larger parallel jobs so rayon workers don't burn CPU on scheduling/spinning
     dst[y_min * row_bytes..y_max * row_bytes]
         .par_chunks_exact_mut(row_bytes)
         .enumerate()
+        .with_min_len(48)
         .for_each(|(dy_rel, out_row)| {
             let py = (y_min + dy_rel) as f32 + 0.5;
             let ry = py - center_y;

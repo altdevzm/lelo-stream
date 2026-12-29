@@ -50,8 +50,6 @@ jobs:
             dpkg-dev \
             flatpak \
             flatpak-builder \
-            fuse \
-            libfuse2 \
             curl
 
       - name: Build optimized Lelo Stream release binary
@@ -143,7 +141,7 @@ jobs:
           VERSION="${{ steps.ver.outputs.version }}"
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
-          flatpak-builder --user --force-clean --repo=flatpak-repo flatpak-build packaging/linux/com.altdevzm.LeloStream.yml
+          flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=flatpak-repo flatpak-build packaging/linux/com.altdevzm.LeloStream.yml
           flatpak build-bundle flatpak-repo "dist/Lelo-Stream-${VERSION}-x86_64.flatpak" com.altdevzm.LeloStream
 
       - uses: actions/upload-artifact@v4
@@ -188,7 +186,7 @@ jobs:
 
   build-macos:
     name: macOS (${{ matrix.arch_label }} .dmg & .tar.gz)
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:

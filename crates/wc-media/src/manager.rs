@@ -301,10 +301,15 @@ impl MediaEngine {
         let status_t = status.clone();
         let pb_t = playback.clone();
 
-        let out_w = target_w.clamp(160, 1920);
-        let out_h = target_h.clamp(90, 1080);
+        // Decode no larger than the internal compositor canvas (854x480): decoding 720p/1080p
+        // and then downscaling every frame in the compositor wasted CPU in both ffmpeg and Rust.
+        let tw = target_w.clamp(160, 1920) as f32;
+        let th = target_h.clamp(90, 1080) as f32;
+        let fit = (854.0 / tw).min(480.0 / th).min(1.0);
+        let out_w = (((tw * fit) as u32) & !1).max(160);
+        let out_h = (((th * fit) as u32) & !1).max(90);
         let frame_bytes = (out_w * out_h * 4) as usize;
-        let fps = target_fps.clamp(1, 60);
+        let fps = target_fps.clamp(1, 30);
 
         let handle = thread::Builder::new()
             .name(format!("wc-media-{}", &layer_id.to_string()[..8]))

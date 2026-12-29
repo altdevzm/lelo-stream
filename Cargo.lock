@@ -3560,6 +3560,7 @@ dependencies = [
  "image",
  "log",
  "parking_lot",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",

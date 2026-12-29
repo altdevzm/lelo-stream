@@ -21,6 +21,16 @@ fn load_app_icon() -> Option<egui::IconData> {
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
+    // Cap the compositor's rayon pool. By default rayon spawns one worker per logical core,
+    // and those workers spin-wait between the many small per-frame jobs, which showed up as
+    // every core at ~30% before even going live. Half the cores (2..=4) is plenty for 854x480.
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let workers = (cores / 2).clamp(2, 4);
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .thread_name(|i| format!("lelo-compositor-{i}"))
+        .build_global();
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Untitled 1 - Lelo Stream")
         .with_inner_size([1440.0, 860.0])
