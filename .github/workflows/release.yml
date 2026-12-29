@@ -185,21 +185,13 @@ jobs:
           path: dist/*
 
   build-macos:
-    name: macOS (${{ matrix.arch_label }} .dmg & .tar.gz)
+    name: macOS (arm64 & x64 .dmg & .tar.gz)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            arch_label: arm64
-          - target: x86_64-apple-darwin
-            arch_label: x64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Determine version
         id: ver
@@ -210,20 +202,27 @@ jobs:
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build optimized Lelo Stream release binary (${{ matrix.target }})
-        run: cargo build --release --bin lelo-stream --target ${{ matrix.target }}
+      - name: Build optimized Lelo Stream release binaries (arm64 & x64)
+        run: |
+          cargo build --release --bin lelo-stream --target aarch64-apple-darwin
+          cargo build --release --bin lelo-stream --target x86_64-apple-darwin
 
-      - name: Bundle macOS .app, .dmg & .tar.gz
+      - name: Bundle macOS .app, .dmg & .tar.gz (arm64 & x64)
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
           chmod +x packaging/macos/bundle-macos.sh
-          ./packaging/macos/bundle-macos.sh "${VERSION}" "${{ matrix.arch_label }}" "target/${{ matrix.target }}/release/lelo-stream" dist
-          tar -C dist -czf "dist/lelo-stream-${VERSION}-macos-${{ matrix.arch_label }}.tar.gz" "Lelo Stream.app"
-          rm -rf "dist/Lelo Stream.app"
+          mkdir -p dist
+          for pair in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x64"; do
+            TARGET="${pair%%:*}"
+            ARCH_LABEL="${pair##*:}"
+            ./packaging/macos/bundle-macos.sh "${VERSION}" "${ARCH_LABEL}" "target/${TARGET}/release/lelo-stream" dist
+            tar -C dist -czf "dist/lelo-stream-${VERSION}-macos-${ARCH_LABEL}.tar.gz" "Lelo Stream.app"
+            rm -rf "dist/Lelo Stream.app"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch_label }}-packages
+          name: macos-packages
           path: dist/*
 
   publish-release:
