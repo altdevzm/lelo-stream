@@ -10,14 +10,14 @@
 - **Offline-First Church Presentation & Worship Module**: 66-book Bible library (WEB/KJV/BSB + AO Lab API + USFM/OSIS), structured song/hymn manager, PPTX/PDF importer, 15 projector & camera-friendly transparent lower-third themes, and LAN Stage Display & Touchscreen Remote.
 - **Non-Linear Video Editor & Colour Grading**: Multi-track timeline, keyframes, colour wheels, RGB curves, `.cube` 3D LUTs, live scopes, and background export queue.
 
-## Downloads (v1.0.1)
+## Downloads (v1.0.2)
 Grab pre-built installers from the [GitHub Releases](https://github.com/altdevzm/lelo-stream/releases):
-- **Ubuntu / Debian**: `sudo apt install ./lelo-stream_1.0.1_amd64.deb`
-- **Fedora / RHEL / openSUSE**: `sudo dnf install ./lelo-stream-1.0.1-1.x86_64.rpm`
-- **Flatpak (All Linux Distros)**: `flatpak install --user ./Lelo-Stream-1.0.1-x86_64.flatpak`
-- **AppImage (Universal Linux)**: `chmod +x Lelo-Stream-1.0.1-x86_64.AppImage && ./Lelo-Stream-1.0.1-x86_64.AppImage`
-- **Windows (x64)**: Run `Lelo-Stream-1.0.1-windows-x64-setup.exe` or extract `lelo-stream-1.0.1-windows-x64-portable.zip`
-- **macOS**: Open `Lelo-Stream-1.0.1-macos-arm64.dmg` (Apple Silicon) or `Lelo-Stream-1.0.1-macos-x64.dmg` (Intel)
+- **Ubuntu / Debian**: `sudo apt install ./lelo-stream_1.0.2_amd64.deb`
+- **Fedora / RHEL / openSUSE**: `sudo dnf install ./lelo-stream-1.0.2-1.x86_64.rpm`
+- **Flatpak (All Linux Distros)**: `flatpak install --user ./Lelo-Stream-1.0.2-x86_64.flatpak`
+- **AppImage (Universal Linux)**: `chmod +x Lelo-Stream-1.0.2-x86_64.AppImage && ./Lelo-Stream-1.0.2-x86_64.AppImage`
+- **Windows (x64)**: Run `Lelo-Stream-1.0.2-windows-x64-setup.exe` or extract `lelo-stream-1.0.2-windows-x64-portable.zip`
+- **macOS**: Open `Lelo-Stream-1.0.2-macos-arm64.dmg` (Apple Silicon) or `Lelo-Stream-1.0.2-macos-x64.dmg` (Intel)
 
 ## Building from Source
 ```bash
