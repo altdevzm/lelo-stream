@@ -19,6 +19,11 @@
     <name>AltDevZM</name>
   </developer>
   <releases>
+    <release version="1.0.6" date="2026-12-30">
+      <description>
+        <p>Added automatic graphics fallback (wgpu -&gt; OpenGL/glow -&gt; software wgpu -&gt; pure-CPU Win32 GDI renderer) so Windows PCs with no compatible GPU driver or OpenGL 1.1 still open and run on CPU, plus clamped wgpu device limits, startup diagnostics log, and native error dialog.</p>
+      </description>
+    </release>
     <release version="1.0.5" date="2026-12-29">
       <description>
         <p>Fixed Windows FFmpeg -thread_queue_size compatibility (real pipe:0 probe) for reliable Windows recording and streaming, and combined macOS arm64 &amp; x64 builds onto a single release runner.</p>

@@ -3160,7 +3160,7 @@ impl eframe::App for WirecastApp {
         self.render_ui(ctx);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.output.stop_all();
         self.media.stop_all();
     }

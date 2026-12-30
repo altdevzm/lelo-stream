@@ -799,6 +799,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "egui_glow",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",
@@ -3548,7 +3549,7 @@ dependencies = [
 
 [[package]]
 name = "wc-app"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3556,10 +3557,12 @@ dependencies = [
  "dirs",
  "eframe",
  "egui",
+ "egui-winit",
  "env_logger",
  "image",
  "log",
  "parking_lot",
+ "raw-window-handle",
  "rayon",
  "rfd",
  "serde",
@@ -3570,11 +3573,12 @@ dependencies = [
  "wc-media",
  "wc-output",
  "wc-render",
+ "winit",
 ]
 
 [[package]]
 name = "wc-audio"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3586,7 +3590,7 @@ dependencies = [
 
 [[package]]
 name = "wc-core"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3599,7 +3603,7 @@ dependencies = [
 
 [[package]]
 name = "wc-media"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3614,7 +3618,7 @@ dependencies = [
 
 [[package]]
 name = "wc-output"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3628,7 +3632,7 @@ dependencies = [
 
 [[package]]
 name = "wc-render"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ab_glyph",
  "chrono",
